@@ -40,13 +40,14 @@ function pickListCandidates(rows) {
 
 /** 送れる店(上限で区切る前)の都道府県ごとの件数。多い順(同数は倉庫の並び順)。県が空の店は「(県不明)」 */
 function countByPref(candidates) {
-  const m = {};
+  const m = new Map(); // "__proto__" や "constructor" という名前でも普通に数える
   for (const c of candidates) {
     const p = String((c.row && c.row.prefecture) || '').trim() || '(県不明)';
-    m[p] = (m[p] || 0) + 1;
+    m.set(p, (m.get(p) || 0) + 1);
   }
-  const out = {};
-  for (const [k, n] of Object.entries(m).sort((a, b) => b[1] - a[1])) out[k] = n;
+  // 並び順を保ったまま、特別な名前も通常のキーとして持つ入れ物にする
+  const out = Object.create(null);
+  for (const [k, n] of [...m].sort((x, y) => y[1] - x[1])) Object.defineProperty(out, k, { value: n, enumerable: true, writable: true, configurable: true });
   return out;
 }
 
@@ -153,7 +154,7 @@ async function buildListOnlyFiles(opts) {
   }
   if (reviewRows.length) put('要確認_freedial.csv', reviewCsvText(reviewRows));
   put('まとめ.txt', summaryText({ batches, items, excluded, dryRun, now, preExcluded, reviewCount: reviewRows.length, loaded: rows.length, limit, pickedCount, cutCount, byPref }));
-  put('result.json', JSON.stringify({ dryRun, withPage: false, direct: true, listOnly: true, note: NOTE, batches, count: items.length, limit, pickedCount, cutCount, available: pickedCount, byPref, excluded, preExcluded, reviewCount: reviewRows.length }, null, 2) + '\n');
+  put('result.json', JSON.stringify({ dryRun, withPage: false, direct: true, listOnly: true, note: NOTE, batches, count: items.length, limit, pickedCount, cutCount, available: pickedCount, byPref: Object.entries(byPref), excluded, preExcluded, reviewCount: reviewRows.length }, null, 2) + '\n');
   return { batches, items, excluded, files, pickedCount, cutCount, available: pickedCount, byPref };
 }
 

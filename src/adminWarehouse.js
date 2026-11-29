@@ -41,7 +41,8 @@ const IMPORT_PATTERN = 'gmp_*.csv';
 const GMP_CSV = /^gmp_.+\.csv$/i;
 const EXPORT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.csv$/;
 // 「診断して文面も作る」のグループ別出力: <exportDir>/b2b_<YYYYMMDD-HHmmss>/ の中の決まった名前のファイルだけ扱う
-const GROUP_DIR = /^b2b_\d{8}-\d{6}$/;
+// 送信リストだけ作る(b2b_)・送れる件数を数える(count_)は、同じ秒でも重ならないよう末尾に -xxxx(16進4桁)が付く
+const GROUP_DIR = /^(?:b2b|count)_\d{8}-\d{6}(?:-[0-9a-f]{4})?$/;
 const GROUP_FILE = /^(?:group_[a-z_]+_(?:\d+件(?:_確認用)?\.csv|本文\.txt|本文_短縮\.txt|件名\.txt)|まとめ\.txt)$/;
 // 単一本文方式のフォルダ内: send_<STOCバッチコード>.csv / 確認用.csv / 本文.txt / まとめ.txt / result.json (バッチコードは sender_YYYYmmdd_HHMMSS_xxxx か DRYRUN, DRYRUN-2…)
 // sender_… は営業管理経由、whd_… は倉庫から直接(src/warehouseSends.js)。要確認_freedial.csv は直接送信のフリーダイヤルのみ一致の店
@@ -63,6 +64,14 @@ function fmtAt(ms) {
   if (!ms) return '';
   const d = new Date(ms);
   return `${d.getMonth() + 1}月${d.getDate()}日 ${d.getHours()}時${pad(d.getMinutes())}分`;
+}
+/** 出力フォルダ名: <prefix>_<日時>-<16進4桁>。同じ秒の別の作業・すでにあるフォルダと重ならない(重なったら引き直す) */
+const issuedDirNames = new Set(); // この画面のプロセスで渡した名前(フォルダを作る前でも重ならないように)
+function uniqueDirName(prefix, now, exportDir) {
+  for (let i = 0; ; i++) {
+    const name = `${prefix}_${stamp(now)}-${require('crypto').randomBytes(2).toString('hex')}`;
+    if (!issuedDirNames.has(name) && !fs.existsSync(path.join(exportDir, name))) { issuedDirNames.add(name); return name; }
+  }
 }
 function stamp(d, sep = '-') { return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${sep}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`; }
 function fmtTime(ms) {
@@ -286,7 +295,7 @@ function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
   const args = ['cli/batch-scan.js', '--source', 'warehouse', '--template', 'b2b', '--prefecture', prefs.join(','), '--main-category', cats.join(','), '--form-found'];
   if (size === 'exclude_large') args.push('--exclude-large');
   else if (size === 'small_only') args.push('--small-only');
-  const singleDir = `b2b_${stamp(now)}`;
+  const singleDir = uniqueDirName(dryRun ? 'count' : 'b2b', now, exportDir);
   args.push('--limit', String(limit), '--single-out', path.join(exportDir, singleDir), '--direct', '--no-scan', '--min-days-since-sent-wh', String(days));
   if (dryRun) args.push('--dry-run'); // 数えるだけ: 倉庫の送信履歴に何も書かない
   return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}) };
@@ -712,7 +721,7 @@ function registerAdminWarehouse(app, deps = {}) {
       dirName, dryRun: !!r.dryRun, withPage: !!r.withPage, direct: !!r.direct, listOnly: !!r.listOnly, count: Number(r.count) || 0, batches,
       freedial: link('要確認_freedial.csv'), reviewCount: Number(r.reviewCount) || 0,
       limit: Number(r.limit) || 0, available: Number(r.available) || 0,
-      byPref: r.byPref && typeof r.byPref === 'object' ? Object.entries(r.byPref).map(([pref, n]) => ({ pref, n: Number(n) || 0 })) : [],
+      byPref: Array.isArray(r.byPref) ? r.byPref.filter((x) => Array.isArray(x) && x.length === 2).map(([pref, n]) => ({ pref: String(pref), n: Number(n) || 0 })) : [], // [[県, 件数], ...]
       body: g.names.includes('本文.txt') ? { ...link('本文.txt'), text: readText(g.dir, '本文.txt') } : null,
       check: link('確認用.csv'),
       summary: g.names.includes('まとめ.txt') ? { ...link('まとめ.txt'), text: readText(g.dir, 'まとめ.txt') } : null,

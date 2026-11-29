@@ -388,12 +388,12 @@ function multipart(fields, files) {
       fs.mkdirSync(cd, { recursive: true });
       fs.writeFileSync(path.join(cd, 'send_DRYRUN.csv'), 'x');
       fs.writeFileSync(path.join(cd, 'まとめ.txt'), 'まとめ');
-      fs.writeFileSync(path.join(cd, 'result.json'), JSON.stringify({ dryRun: true, listOnly: true, count: 3000, limit: 3000, available: 4321, byPref: { 大阪府: 3000, 京都府: 1321 }, batches: [{ code: 'DRYRUN', count: 3000, file: 'send_DRYRUN.csv' }] }));
+      fs.writeFileSync(path.join(cd, 'result.json'), JSON.stringify({ dryRun: true, listOnly: true, count: 3000, limit: 3000, available: 4321, byPref: [['大阪府', 3000], ['京都府', 1321]], batches: [{ code: 'DRYRUN', count: 3000, file: 'send_DRYRUN.csv' }] }));
       const jp = await (await ctx.req(BASE + '/jobs/' + cj, { headers: { cookie } })).text();
       ok(jp.includes('都道府県') && jp.includes('送れる件数') && jp.includes('大阪府') && jp.includes('>3000<') && jp.includes('京都府') && jp.includes('>1321<') && jp.includes('合計 4321社'), '件数: 作業画面に県ごとの表と合計');
       ok(jp.includes('数えただけです(記録していません)。送るときは『送信リストだけ作る』を押してください'), '件数: 注意書き');
       ok(!jp.includes('send_DRYRUN.csv') && !jp.includes('送信ツール用CSV') && !jp.includes('まとめ.txt'), '件数: 送信CSVのリンクは出さない');
-      fs.rmSync(cd, { recursive: true, force: true }); // 次のテストが同じ秒の名前のフォルダを作るので片づける
+      ok(/^count_\d{8}-\d{6}-[0-9a-f]{4}$/.test(spec.meta.singleDir) && spec.meta.singleDir !== lo.meta.singleDir, '件数: フォルダ名は count_ で、送信リストのフォルダと別');
     }
 
     // グループ別ファイル(診断して文面も作る)

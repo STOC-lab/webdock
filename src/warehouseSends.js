@@ -18,7 +18,10 @@ const SHOPS = 'stoc_master.shops';
 
 /** 直接送信の対象外(営業管理経由に限定する県) */
 const DIRECT_EXCLUDED_PREFECTURES = ['兵庫県', '岡山県', '徳島県', '香川県', '愛媛県', '高知県'];
-/** 倉庫の送信履歴で外す日数の既定 */
+/**
+ * 倉庫の送信履歴で外す日数の既定。
+ * 意図どおり: この30日は「倉庫から直接」だけでなく、営業管理経由で倉庫から直接送った店を外すときにも同じ既定で効く(代表者の決定 2026-11-29)。
+ */
 const DEFAULT_MIN_DAYS_WH = 30;
 /** 「送信済み」に数える状態。failed・skipped は数えない(失敗した店は次回また送ってよい。営業お断りが理由の失敗は PR-4 の取り込みが shops.form_no_sales=1 にするので、warehouseWhere が外す) */
 const COUNTED_SEND_STATUS = ['pending', 'success'];
