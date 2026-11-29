@@ -462,6 +462,7 @@ function parseArgs(argv) {
     else if (k === '--no-scan') a.noScan = true;
     else if (k === '--min-days-since-sent-wh') a.minDaysSinceSentWh = parseInt(argv[++i], 10);
     else if (k === '--dry-run') a.dryRun = true;
+    else if (k === '--count-only') { a.countOnly = true; a.dryRun = true; } // 件数だけ数える(送信用CSVも作らず、倉庫にも書かない)
   }
   if (a.direct && !a.noScan) a.withPage = true; // 倉庫から直接は専用ページ付きだけ(--no-scan の送信リストだけは診断も専用ページもなし)
   return a;
@@ -478,7 +479,9 @@ function directArgsError(a) {
 
 /** --no-scan(診断なし・送信リストだけ)は --direct と一緒のときだけ。問題があればメッセージ、なければ null */
 function noScanArgsError(a) {
-  return a.noScan && !a.direct ? '--no-scan は --direct と一緒のときだけ使えます。' : null;
+  if (a.noScan && !a.direct) return '--no-scan は --direct と一緒のときだけ使えます。';
+  if (a.countOnly && !(a.direct && a.noScan)) return '--count-only は --direct --no-scan と一緒のときだけ使えます。';
+  return null;
 }
 
 async function main() {
@@ -601,7 +604,7 @@ async function main() {
       const WS = require('../src/warehouseSends');
       const dry = !!a.dryRun;
       const res = await require('../src/listOnly').buildListOnlyFiles({
-        rows, outDir: a.singleOut, now: new Date(), dryRun: dry, limit: a.limit || 0,
+        rows, outDir: a.singleOut, now: new Date(), dryRun: dry, countOnly: !!a.countOnly, limit: a.limit || 0,
         filter: { prefecture: a.prefecture || '', main_category: a.mainCategory || '', exclude_large: !!a.excludeLarge, small_only: !!a.smallOnly, form_found: !!a.formFound, limit: a.limit || 0, min_days_since_sent_wh: directInfo.days },
         preExcluded, matchedByShop: directInfo.matchedByShop, reviewRows: directInfo.reviewRows,
         wh: { fetchShops: (ids) => WS.fetchWarehouseShops(stocPool, ids), createBatch: (o) => WS.createBatch(stocPool, o) },

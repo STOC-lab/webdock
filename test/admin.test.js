@@ -375,7 +375,7 @@ function multipart(fields, files) {
       const okp = await post({ pref: ['大阪府', '京都府'], limit: '3000', direct_days: '30' });
       eq(okp.status, 303, '件数: 開始');
       const spec = ctx.jobs.started[ctx.jobs.started.length - 1];
-      ok(spec.args.includes('--dry-run') && spec.args.includes('--no-scan') && spec.args.includes('--direct') && spec.args.includes('--form-found'), '件数: 引数に --dry-run --no-scan --direct');
+      ok(spec.args.includes('--dry-run') && spec.args.includes('--count-only') && spec.args.includes('--no-scan') && spec.args.includes('--direct') && spec.args.includes('--form-found'), '件数: 引数に --dry-run --no-scan --direct');
       eq(spec.args[spec.args.indexOf('--limit') + 1], '3000', '件数: 上限はそのまま渡す');
       eq([spec.meta.listOnly, spec.meta.dryRun, spec.meta.countOnly], [true, true, true], '件数: job の meta');
       // 送信リストだけ作る側には --dry-run が付かない
@@ -392,6 +392,10 @@ function multipart(fields, files) {
       const jp = await (await ctx.req(BASE + '/jobs/' + cj, { headers: { cookie } })).text();
       ok(jp.includes('都道府県') && jp.includes('送れる件数') && jp.includes('大阪府') && jp.includes('>3000<') && jp.includes('京都府') && jp.includes('>1321<') && jp.includes('合計 4321社'), '件数: 作業画面に県ごとの表と合計');
       ok(jp.includes('数えただけです(記録していません)。送るときは『送信リストだけ作る』を押してください'), '件数: 注意書き');
+      fs.writeFileSync(path.join(cd, '要確認_freedial.csv'), 'x');
+      const dl = (f) => ctx.req(BASE + '/exports/' + spec.meta.singleDir + '/' + encodeURIComponent(f), { headers: { cookie } });
+      eq([(await dl('send_DRYRUN.csv')).status, (await dl('要確認_freedial.csv')).status, (await dl('確認用.csv')).status], [404, 404, 404], '件数: count_ フォルダの送信CSV類は渡さない(残っていても)');
+      eq([(await dl('result.json')).status, (await dl('まとめ.txt')).status], [200, 200], '件数: result.json とまとめ.txt は渡す');
       ok(!jp.includes('send_DRYRUN.csv') && !jp.includes('送信ツール用CSV') && !jp.includes('まとめ.txt'), '件数: 送信CSVのリンクは出さない');
       ok(/^count_\d{8}-\d{6}-[0-9a-f]{4}$/.test(spec.meta.singleDir) && spec.meta.singleDir !== lo.meta.singleDir, '件数: フォルダ名は count_ で、送信リストのフォルダと別');
     }

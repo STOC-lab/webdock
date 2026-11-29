@@ -50,7 +50,7 @@ async function run(rows, over = {}) {
   let error = null, res = null;
   try {
     res = await L.buildListOnlyFiles({
-      rows, outDir: dir, now: NOW, dryRun: !!over.dryRun, limit: over.limit || 0,
+      rows, outDir: dir, now: NOW, dryRun: !!over.dryRun, countOnly: !!over.countOnly, limit: over.limit || 0,
       filter: { prefecture: '大阪府', main_category: '美容', limit: 0 },
       preExcluded: { '倉庫の送信履歴で送信済み(日数以内)': 4 },
       matchedByShop: over.matchedByShop || new Map([['1', 900]]),
@@ -154,6 +154,31 @@ async function run(rows, over = {}) {
     eq(js.byPref.reduce((a, b) => a + b[1], 0), js.available, '特別な県名: 合計は available');
     eq(Object.entries(r.res.byPref).reduce((a, b) => a + b[1], 0), r.res.available, '特別な県名: 戻り値の合計も available');
     ok(r.files['まとめ.txt'].includes('・__proto__: 3社'), '特別な県名: まとめ');
+  }
+  // ---- 件数だけ(countOnly): まとめ.txt と result.json だけ。店を引かず・バッチも作らない ----
+  {
+    const rows = [row(1, { prefecture: '大阪府' }), row(2, { prefecture: '京都府' }), row(3, { prefecture: '大阪府', captcha: 'あり' }), row(4, { prefecture: '大阪府' }), row(5, { prefecture: '京都府' })];
+    const r = await run(rows, { limit: 2, dryRun: true, countOnly: true, reviewRows: [{ row: { store_id: '5100', name: '本部系', address: '東京', phone: '03-1' }, free: [{ number: '0120555555', stores: 2 }], freeIds: [105] }] });
+    ok(!r.error, 'countOnly: エラーなし');
+    eq(Object.keys(r.files).sort(), ['result.json', 'まとめ.txt'], 'countOnly: 書くのは result.json とまとめ.txt だけ(送信CSV・要確認CSVなし)');
+    eq([r.calls.fetch.length, r.calls.create.length], [0, 0], 'countOnly: fetchShops も createBatch も呼ばない');
+    const js = JSON.parse(r.files['result.json']);
+    eq([js.countOnly, js.dryRun, js.batches, js.available, js.limit, js.byPref], [true, true, [], 4, 2, [['大阪府', 2], ['京都府', 2]]], 'countOnly: result.json');
+    ok(r.files['まとめ.txt'].includes('件数を数えただけ') && r.files['まとめ.txt'].includes('・大阪府: 2社') && r.files['まとめ.txt'].includes('画像認証あり: 1社'), 'countOnly: まとめ');
+    ok(!/0120555555|example\.jp/.test(r.files['まとめ.txt'] + r.files['result.json']), 'countOnly: 宛先・電話番号を出さない');
+    // 前の send_*.csv が残っていても消す
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'listonly-c-'));
+    fs.writeFileSync(path.join(dir, 'send_DRYRUN.csv'), 'x'); fs.writeFileSync(path.join(dir, '要確認_freedial.csv'), 'x');
+    await L.buildListOnlyFiles({ rows, outDir: dir, now: NOW, dryRun: true, countOnly: true, wh: null });
+    eq(fs.readdirSync(dir).sort(), ['result.json', 'まとめ.txt'], 'countOnly: 古い送信CSVは消す');
+    // CLI の引数検査
+    const c1 = parseArgs(['--source', 'warehouse', '--direct', '--no-scan', '--count-only']);
+    eq([c1.countOnly, c1.dryRun, noScanArgsError(c1)], [true, true, null], '--count-only: --dry-run を含み、検査OK');
+    ok(noScanArgsError(parseArgs(['--source', 'warehouse', '--direct', '--count-only'])), '--count-only だけ(--no-scan なし)は拒否');
+    ok(noScanArgsError(parseArgs(['--no-scan', '--count-only'])), '--count-only に --direct なしは拒否');
+    const a = buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir: '/x/exports', now: new Date(2026, 9, 25, 10, 15, 0), dryRun: true });
+    ok(a.args.includes('--count-only') && a.args.includes('--dry-run'), '管理: 件数確認の引数に --count-only と --dry-run');
+    ok(!buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir: '/x/exports', now: new Date() }).args.includes('--count-only'), '管理: 送信リストだけ作るには --count-only なし');
   }
   // ---- 要確認_freedial ----
   {

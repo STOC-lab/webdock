@@ -51,6 +51,27 @@ function countByPref(candidates) {
   return out;
 }
 
+/** 件数を数えただけのときのまとめ(送信用CSVは作っていない) */
+function countSummaryText({ excluded, now, preExcluded = {}, loaded = 0, limit = 0, pickedCount = 0, byPref = {} }) {
+  const L = ['【送れる件数を数えただけ(記録していません・送信用CSVも作っていません) まとめ】', ''];
+  L.push('送信リストだけ作ると同じ条件で数えました。倉庫の送信履歴には何も書いていません。送るときは『送信リストだけ作る』を押してください。', '');
+  L.push(`候補にした店: ${loaded}社 / 送れる店(上限で区切る前): ${pickedCount}社`);
+  if (limit > 0) L.push(`上限件数: ${limit}社(送れる店の数は、上限で区切る前のものです)`);
+  L.push('', `都道府県ごとの送れる件数(上限で区切る前) 合計 ${pickedCount}社`);
+  for (const [p, n] of Object.entries(byPref)) L.push(`  ・${p}: ${n}社`);
+  if (!Object.keys(byPref).length) L.push('  (なし)');
+  const pre = Object.entries(preExcluded).filter(([, n]) => n > 0);
+  L.push('', '倉庫から選ぶ段階で除外した店');
+  for (const [r, n] of pre) L.push(`  ・${r}: ${n}社`);
+  if (!pre.length) L.push('  (なし)');
+  const ex = Object.entries(excluded).sort((a, b) => b[1] - a[1]);
+  L.push('', '送らない理由(候補にした店のうち)');
+  for (const [r, n] of ex) L.push(`  ・${r}: ${n}社`);
+  if (!ex.length) L.push('  (なし)');
+  L.push('', `作成: ${now.toISOString()}`);
+  return L.join('\n') + '\n';
+}
+
 function summaryText({ batches, items, excluded, dryRun, now, preExcluded = {}, reviewCount = 0, loaded = 0, limit = 0, pickedCount = 0, cutCount = 0, byPref = {} }) {
   const L = [];
   L.push('【送信リストだけ作る(診断なし・倉庫から直接) まとめ】', '');
@@ -97,7 +118,7 @@ function summaryText({ batches, items, excluded, dryRun, now, preExcluded = {}, 
 async function buildListOnlyFiles(opts) {
   const { rows, outDir, now = new Date(), dryRun = false, filter = {}, preExcluded = {}, matchedByShop, reviewRows = [], wh } = opts;
   const limit = opts.limit > 0 ? opts.limit : 0; // 上限件数。送れない店を外したあとで数える(0なら上限なし)
-  if (!wh) throw new Error('倉庫の店と送信履歴の読み書き(wh)が必要です');
+  if (!wh && !opts.countOnly) throw new Error('倉庫の店と送信履歴の読み書き(wh)が必要です');
   fs.mkdirSync(outDir, { recursive: true });
   for (const n of fs.readdirSync(outDir)) {
     if (/^send_.+\.csv$/.test(n) || ['まとめ.txt', 'result.json', '要確認_freedial.csv'].includes(n)) fs.unlinkSync(path.join(outDir, n));
@@ -105,6 +126,16 @@ async function buildListOnlyFiles(opts) {
   const picked = pickListCandidates(rows);
   const { excluded } = picked;
   // 画像認証などで送れない店は送信履歴に残らず毎回上位に並ぶので、上限は送れない店を外したあと(順序は保つ)に適用する
+  if (opts.countOnly) {
+    // 件数だけ: 店は引かず・バッチも作らず、まとめ.txt と result.json だけを書く(送信用CSV・要確認CSVは作らない)
+    const files = [];
+    const put0 = (name, text) => { fs.writeFileSync(path.join(outDir, name), text); files.push(name); };
+    const pc = picked.candidates.length;
+    const bp = countByPref(picked.candidates);
+    put0('まとめ.txt', countSummaryText({ excluded, now, preExcluded, loaded: rows.length, limit, pickedCount: pc, byPref: bp }));
+    put0('result.json', JSON.stringify({ dryRun: true, countOnly: true, withPage: false, direct: true, listOnly: true, note: '件数を数えただけです(記録していません)', batches: [], count: limit > 0 ? Math.min(limit, pc) : pc, limit, pickedCount: pc, cutCount: limit > 0 ? Math.max(0, pc - limit) : 0, available: pc, byPref: Object.entries(bp), excluded, preExcluded, reviewCount: reviewRows.length }, null, 2) + '\n');
+    return { batches: [], items: [], excluded, files, pickedCount: pc, cutCount: limit > 0 ? Math.max(0, pc - limit) : 0, available: pc, byPref: bp };
+  }
   const candidates = limit > 0 ? picked.candidates.slice(0, limit) : picked.candidates;
   const pickedCount = picked.candidates.length;
   const byPref = countByPref(picked.candidates); // 上限で区切る前の全体(県を選ぶ目安)

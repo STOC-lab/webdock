@@ -43,6 +43,9 @@ const EXPORT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.csv$/;
 // 「診断して文面も作る」のグループ別出力: <exportDir>/b2b_<YYYYMMDD-HHmmss>/ の中の決まった名前のファイルだけ扱う
 // 送信リストだけ作る(b2b_)・送れる件数を数える(count_)は、同じ秒でも重ならないよう末尾に -xxxx(16進4桁)が付く
 const GROUP_DIR = /^(?:b2b|count)_\d{8}-\d{6}(?:-[0-9a-f]{4})?$/;
+// 件数を数えるフォルダ(count_)で渡してよいのは集計の2つだけ(宛先を含む送信用CSVなどは、もし残っていても渡さない)
+const COUNT_DIR = /^count_/;
+const COUNT_FILE = /^(?:まとめ\.txt|result\.json)$/;
 const GROUP_FILE = /^(?:group_[a-z_]+_(?:\d+件(?:_確認用)?\.csv|本文\.txt|本文_短縮\.txt|件名\.txt)|まとめ\.txt)$/;
 // 単一本文方式のフォルダ内: send_<STOCバッチコード>.csv / 確認用.csv / 本文.txt / まとめ.txt / result.json (バッチコードは sender_YYYYmmdd_HHMMSS_xxxx か DRYRUN, DRYRUN-2…)
 // sender_… は営業管理経由、whd_… は倉庫から直接(src/warehouseSends.js)。要確認_freedial.csv は直接送信のフリーダイヤルのみ一致の店
@@ -297,7 +300,7 @@ function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
   else if (size === 'small_only') args.push('--small-only');
   const singleDir = uniqueDirName(dryRun ? 'count' : 'b2b', now, exportDir);
   args.push('--limit', String(limit), '--single-out', path.join(exportDir, singleDir), '--direct', '--no-scan', '--min-days-since-sent-wh', String(days));
-  if (dryRun) args.push('--dry-run'); // 数えるだけ: 倉庫の送信履歴に何も書かない
+  if (dryRun) args.push('--dry-run', '--count-only'); // 数えるだけ: 倉庫の送信履歴に何も書かず、送信用CSVも作らない
   return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}) };
 }
 
@@ -669,7 +672,7 @@ function registerAdminWarehouse(app, deps = {}) {
     const dir = path.join(exportDir, dirName);
     try {
       if (path.dirname(dir) !== exportDir || !fs.lstatSync(dir).isDirectory()) return null;
-      return { dir, names: fs.readdirSync(dir).filter((n) => (GROUP_FILE.test(n) || SINGLE_FILE.test(n)) && fs.lstatSync(path.join(dir, n)).isFile()) };
+      return { dir, names: fs.readdirSync(dir).filter((n) => (GROUP_FILE.test(n) || SINGLE_FILE.test(n)) && (!COUNT_DIR.test(dirName) || COUNT_FILE.test(n)) && fs.lstatSync(path.join(dir, n)).isFile()) };
     } catch { return null; }
   }
   const readText = (dir, name) => {
@@ -1088,6 +1091,7 @@ function registerAdminWarehouse(app, deps = {}) {
     const { dir: dirName, file: name } = req.params;
     const nf = () => res.status(404).type('text/plain').send('Not Found');
     if (!GROUP_DIR.test(dirName) || !(GROUP_FILE.test(name) || SINGLE_FILE.test(name))) return nf();
+    if (COUNT_DIR.test(dirName) && !COUNT_FILE.test(name)) return nf(); // 件数確認のフォルダは集計ファイルしか渡さない
     const dir = path.join(exportDir, dirName);
     const full = path.join(dir, name);
     if (path.dirname(dir) !== exportDir || path.dirname(full) !== dir) return nf();
