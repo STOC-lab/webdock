@@ -175,7 +175,7 @@ async function run(rows, over = {}) {
     eq(b.args, ['cli/batch-scan.js', '--source', 'warehouse', '--template', 'b2b', '--prefecture', '大阪府,京都府', '--main-category', '美容,エステ', '--form-found', '--exclude-large',
       '--limit', '3000', '--single-out', '/x/exports/b2b_20261025-101500', '--direct', '--no-scan', '--min-days-since-sent-wh', '30'], '管理: 引数');
     eq([b.singleDir, b.direct, b.listOnly, b.withPage, b.estimateHours], ['b2b_20261025-101500', true, true, false, 1], '管理: 戻り値');
-    eq(buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir, now }).args.slice(-2), ['--min-days-since-sent-wh', '60'], '管理: 既定60日');
+    eq(buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir, now }).args.slice(-2), ['--min-days-since-sent-wh', '30'], '管理: 既定30日');
     ok(buildListOnlyArgs({ pref: ['大阪府', '兵庫県'] }, { exportDir, now }).error, '管理: 6県は拒否(兵庫)');
     for (const p of ['岡山県', '徳島県', '香川県', '愛媛県', '高知県']) ok(buildListOnlyArgs({ pref: [p] }, { exportDir, now }).error, `管理: ${p}は拒否`);
     ok(buildListOnlyArgs({ pref: ['大阪府'], preset: 'stocsent' }, { exportDir, now }).error, '管理: 送信成功済みの店は拒否');

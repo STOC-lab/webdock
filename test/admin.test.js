@@ -136,8 +136,8 @@ function multipart(fields, files) {
   // 倉庫から直接(送り方 direct): 引数・日数・対象外の6県
   {
     const d = buildB2bScanArgs({ pref: ['大阪府', '京都府'], main_category: '製造', send_mode: 'direct' }, { exportDir, now: NOW });
-    eq(d.args.slice(-4), ['--with-page', '--direct', '--min-days-since-sent-wh', '60'], '直接: 専用ページ付き・既定60日');
-    eq([d.direct, d.withPage, d.days], [true, true, 60], '直接: 戻り値');
+    eq(d.args.slice(-4), ['--with-page', '--direct', '--min-days-since-sent-wh', '30'], '直接: 専用ページ付き・既定30日');
+    eq([d.direct, d.withPage, d.days], [true, true, 30], '直接: 戻り値');
     eq(buildB2bScanArgs({ pref: ['大阪府'], send_mode: 'direct', direct_days: '0' }, { exportDir, now: NOW }).days, 0, '直接: 0日も指定できる');
     ok(buildB2bScanArgs({ pref: ['大阪府'], send_mode: 'direct', with_page: '' }, { exportDir, now: NOW }).withPage, '直接: with_page を外しても専用ページは必ず付く');
     for (const p of ['兵庫県', '岡山県', '徳島県', '香川県', '愛媛県', '高知県']) {
@@ -319,7 +319,7 @@ function multipart(fields, files) {
     {
       const page = await (await ctx.req(BASE + '/export', { headers: { cookie } })).text();
       ok(/name="send_mode" value="stoc" checked/.test(page) && /name="send_mode" value="direct"/.test(page), '送り方の選択肢(営業管理経由が既定)');
-      ok(/name="direct_days"[^>]*value="60"/.test(page), '直接送信の日数の既定は60');
+      ok(/name="direct_days"[^>]*value="30"/.test(page), '直接送信の日数の既定は30');
       ok(page.includes('const DIRECT_NG') || page.includes('var DIRECT_NG = ["兵庫県","岡山県","徳島県","香川県","愛媛県","高知県"]'), '画面: 対象外の6県を無効化する');
       const before = ctx.jobs.started.length;
       const post = (o) => ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ preset: 'b2b', action: 'scan', _csrf: csrf, ...o }) });

@@ -215,7 +215,7 @@ function buildPromoteArgs(body, { mode, exportDir, now }) {
  * 「診断して文面も作る」: 取り出し画面(工場・建設用)の絞り込みを batch-scan.js(--source warehouse --template b2b)に渡す引数にする。
  * 結果は b2b_scan_<日時>.csv(UTF-8・BOM付き)。倉庫には「出力済み」の印を付けない。
  * 送り方(body.send_mode): 営業管理経由(既定) / direct=倉庫から直接(営業管理に入れない・専用ページ付き。兵庫・岡山・徳島・香川・愛媛・高知は選べない。
- *   body.direct_days = 倉庫の送信履歴で外す日数、既定60)。
+ *   body.direct_days = 倉庫の送信履歴で外す日数、既定30)。
  */
 function buildB2bScanArgs(body, { exportDir, now }) {
   const prefs = toList(body.pref).filter((p, i, a) => a.indexOf(p) === i);
@@ -258,7 +258,7 @@ function buildB2bScanArgs(body, { exportDir, now }) {
 /**
  * 「送信リストだけ作る(診断なし・倉庫から直接)」: 工場・建設用の絞り込みを batch-scan.js(--direct --no-scan)に渡す引数にする。
  * 診断も専用ページも作らず、送信用CSVだけを作る(送ったことは倉庫の送信履歴に記録)。フォームが見つかった店だけが対象(--form-found は常に付く)。
- * 兵庫・岡山・徳島・香川・愛媛・高知は選べない。body.direct_days = 倉庫の送信履歴で外す日数、既定60。
+ * 兵庫・岡山・徳島・香川・愛媛・高知は選べない。body.direct_days = 倉庫の送信履歴で外す日数、既定30。
  */
 function buildListOnlyArgs(body, { exportDir, now }) {
   if (body.preset === 'stocsent') return { error: '「送信リストだけ作る」は工場・建設用だけです(送信成功済みの店では使えません)。' };
