@@ -116,6 +116,11 @@ eq(globToRegExp('a?.csv').test('ab.csv') && !globToRegExp('a?.csv').test('a.csv'
   eq(shop({ category_main: '動物病院' }), null, '通る: 動物病院(keep)');
   ok(shop({ category_main: 'カフェ', website_url: 'https://www.instagram.com/cafe' }) !== null, '除外のまま: instagram');
   ok(shop({ category_main: 'カフェ', name: '○○カフェ 姫路支店' }) !== null, '除外のまま: 支店');
+  // 判定に使う業種の列は category_main だけ(src/rules.js の spec)。category は見ない
+  eq(shop({ category_main: 'カフェ', category: 'サービス' }), null, 'category_main だけ許可値なら通る(category=サービス)');
+  eq(shop({ category_main: 'カフェ', category: '' }), null, 'category_main だけ許可値なら通る(category 空)');
+  ok(shop({ category_main: '病院', category: 'カフェ' }) !== null, 'category が許可値でも category_main が病院なら除外');
+  for (const c of ['宿泊所', 'B&B', 'ドミトリー', 'ファームステイ']) eq(shop({ category_main: c }), null, '通る(店探し用): ' + c);
 }
 
 console.log(`${pass} passed, ${fail} failed`);
