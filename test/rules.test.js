@@ -107,6 +107,20 @@ eq(globToRegExp('a?.csv').test('ab.csv') && !globToRegExp('a?.csv').test('a.csv'
     [{ name: '○○料理教室' }, '教室'], [{ name: '○○工場' }, '工場'], [{ name: '○○市場' }, '市場']]) eq(r(o), null, '通る: ' + label);
   for (const [o, label] of [[{ category_main: 'イン' }, 'イン'], [{ category_main: 'バー' }, 'バー'], [{ category_main: '病院' }, '病院'], [{ name: '姫路市役所' }, '市役所'], [{ name: '○○市立中学' }, '市立'],
     [{ name: '兵庫県庁' }, '県庁'], [{ name: '○○営業所' }, '営業所']]) ok(r(o) !== null, '除外のまま: ' + label);
+
+  // お店発見伝の無料掲載用に、カフェ・喫茶・軽食・テイクアウト、クリーニング・ランドリー、ホテル・宿泊を調べる対象にした(overrides の remove)
+  const shop = (o) => real({ id: 1, form_status: null, name: '山田', category: o.category_main, category_main: '美容院', postal: '670-0945', address_raw: '兵庫県姫路市北条梅原町229', phone: '03-1234-5678', rating: 4.2, review_count: 10, gbp_registered: 1, website_url: 'https://example.com/', gmap_url: 'https://maps.google.com/?cid=1', photo_count: 5, site_host: 'example.com', prefecture: '兵庫県', ...o });
+  for (const c of ['カフェ', 'クリーニング店', 'ホテル', 'ゲスト ハウス', '喫茶', '軽食店', 'テイクアウト', 'ランドリー', '宿泊施設', 'ユースホステル', '貸別荘', 'ヴィラ']) eq(shop({ category_main: c }), null, '通る(店探し用): ' + c);
+  eq(shop({ category_main: 'カフェ', name: '純喫茶ルル' }), null, '通る: 屋号に喫茶');
+  for (const c of ['病院', 'スーパーマーケット', '花屋', '衣料品店']) ok(shop({ category_main: c }) !== null, '除外のまま: ' + c);
+  eq(shop({ category_main: '動物病院' }), null, '通る: 動物病院(keep)');
+  ok(shop({ category_main: 'カフェ', website_url: 'https://www.instagram.com/cafe' }) !== null, '除外のまま: instagram');
+  ok(shop({ category_main: 'カフェ', name: '○○カフェ 姫路支店' }) !== null, '除外のまま: 支店');
+  // 判定に使う業種の列は category_main だけ(src/rules.js の spec)。category は見ない
+  eq(shop({ category_main: 'カフェ', category: 'サービス' }), null, 'category_main だけ許可値なら通る(category=サービス)');
+  eq(shop({ category_main: 'カフェ', category: '' }), null, 'category_main だけ許可値なら通る(category 空)');
+  ok(shop({ category_main: '病院', category: 'カフェ' }) !== null, 'category が許可値でも category_main が病院なら除外');
+  for (const c of ['宿泊所', 'B&B', 'ドミトリー', 'ファームステイ']) eq(shop({ category_main: c }), null, '通る(店探し用): ' + c);
 }
 
 console.log(`${pass} passed, ${fail} failed`);
