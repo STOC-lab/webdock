@@ -127,6 +127,24 @@ async function run(rows, over = {}) {
     const n = await run([row(1), row(2)], { limit: 5 });
     eq([n.res.items.length, n.res.cutCount], [2, 0], '上限が多ければ区切らない');
   }
+  // ---- 県ごとの件数(byPref)と available: 上限で区切る前の全体 ----
+  {
+    const rows = [row(1, { prefecture: '大阪府' }), row(2, { prefecture: '京都府' }), row(3, { prefecture: '大阪府', captcha: 'あり' }), row(4, { prefecture: '大阪府' }),
+      row(5, { prefecture: '京都府' }), row(6, { prefecture: '奈良県' }), row(7, { prefecture: '' }), row(8, { prefecture: '大阪府', noSales: 'あり' })];
+    const r = await run(rows, { limit: 2, dryRun: true });
+    ok(!r.error, 'byPref: エラーなし');
+    eq([r.res.available, r.res.items.length, r.res.cutCount], [6, 2, 4], 'byPref: 上限2でも available は6(区切る前)・送信対象は2');
+    eq(r.res.byPref, { 大阪府: 2, 京都府: 2, 奈良県: 1, '(県不明)': 1 }, 'byPref: 画像認証・営業お断りを外した県別件数');
+    eq(Object.keys(r.res.byPref), ['大阪府', '京都府', '奈良県', '(県不明)'], 'byPref: 多い順(同数は倉庫の並び順)');
+    eq(Object.values(r.res.byPref).reduce((a, b) => a + b, 0), r.res.available, 'byPref: 合計は available');
+    const js = JSON.parse(r.files['result.json']);
+    eq([js.available, js.byPref, js.count], [6, { 大阪府: 2, 京都府: 2, 奈良県: 1, '(県不明)': 1 }, 2], 'result.json: available と byPref');
+    const sm = r.files['まとめ.txt'];
+    ok(sm.includes('都道府県ごとの送れる件数(上限で区切る前)') && sm.includes('・大阪府: 2社') && sm.includes('・奈良県: 1社'), 'まとめ: 県ごとの件数');
+    eq([r.calls.create.length, r.res.batches[0].code], [0, 'DRYRUN'], 'byPref: 試しは倉庫に何も書かない(createBatch を呼ばない)');
+    const n = await run(rows, { limit: 0, dryRun: true });
+    eq([n.res.available, n.res.items.length], [6, 6], 'byPref: 上限なしなら available と送信対象が同じ');
+  }
   // ---- 要確認_freedial ----
   {
     const r = await run([row(1)], { reviewRows: [{ row: { store_id: '5100', name: '本部系', address: '東京', phone: '03-1' }, free: [{ number: '0120555555', stores: 2 }], freeIds: [105, 106] }] });

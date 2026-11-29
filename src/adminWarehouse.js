@@ -260,7 +260,7 @@ function buildB2bScanArgs(body, { exportDir, now }) {
  * 診断も専用ページも作らず、送信用CSVだけを作る(送ったことは倉庫の送信履歴に記録)。フォームが見つかった店だけが対象(--form-found は常に付く)。
  * 兵庫・岡山・徳島・香川・愛媛・高知は選べない。body.direct_days = 倉庫の送信履歴で外す日数、既定30。
  */
-function buildListOnlyArgs(body, { exportDir, now }) {
+function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
   if (body.preset === 'stocsent') return { error: '「送信リストだけ作る」は工場・建設用だけです(送信成功済みの店では使えません)。' };
   const prefs = toList(body.pref).filter((p, i, a) => a.indexOf(p) === i);
   if (!prefs.length) return { error: '都道府県を1つ以上選んでください。' };
@@ -288,7 +288,8 @@ function buildListOnlyArgs(body, { exportDir, now }) {
   else if (size === 'small_only') args.push('--small-only');
   const singleDir = `b2b_${stamp(now)}`;
   args.push('--limit', String(limit), '--single-out', path.join(exportDir, singleDir), '--direct', '--no-scan', '--min-days-since-sent-wh', String(days));
-  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days };
+  if (dryRun) args.push('--dry-run'); // 数えるだけ: 倉庫の送信履歴に何も書かない
+  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}) };
 }
 
 /**
@@ -710,6 +711,8 @@ function registerAdminWarehouse(app, deps = {}) {
     return {
       dirName, dryRun: !!r.dryRun, withPage: !!r.withPage, direct: !!r.direct, listOnly: !!r.listOnly, count: Number(r.count) || 0, batches,
       freedial: link('要確認_freedial.csv'), reviewCount: Number(r.reviewCount) || 0,
+      limit: Number(r.limit) || 0, available: Number(r.available) || 0,
+      byPref: r.byPref && typeof r.byPref === 'object' ? Object.entries(r.byPref).map(([pref, n]) => ({ pref, n: Number(n) || 0 })) : [],
       body: g.names.includes('本文.txt') ? { ...link('本文.txt'), text: readText(g.dir, '本文.txt') } : null,
       check: link('確認用.csv'),
       summary: g.names.includes('まとめ.txt') ? { ...link('まとめ.txt'), text: readText(g.dir, 'まとめ.txt') } : null,
@@ -891,6 +894,16 @@ function registerAdminWarehouse(app, deps = {}) {
       });
       if (!lr.ok) return exportPage(req, res, { error: lr.message, runningId: lr.runningId, form: req.body }, 409);
       return res.redirect(303, `${BASE}/jobs/${lr.id}`);
+    }
+    if (req.body.action === 'listcount') {
+      const cb = buildListOnlyArgs(req.body, { exportDir, now: now(), dryRun: true });
+      if (cb.error) return exportPage(req, res, { error: cb.error, form: req.body }, 400);
+      const cr = jobs.start({
+        title: '送れる件数を数える(記録しない)',
+        args: cb.args, meta: { singleDir: cb.singleDir, withPage: false, direct: true, listOnly: true, dryRun: true, countOnly: true },
+      });
+      if (!cr.ok) return exportPage(req, res, { error: cr.message, runningId: cr.runningId, form: req.body }, 409);
+      return res.redirect(303, `${BASE}/jobs/${cr.id}`);
     }
     if (req.body.action === 'scan') {
       // 「送信成功済みの店」は営業管理の店が対象なので、倉庫から直接は選べない

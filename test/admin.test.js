@@ -362,6 +362,40 @@ function multipart(fields, files) {
       ok(lj.includes('診断なし・倉庫から直接。営業管理には登録していません。送信結果は毎時自動で倉庫に取り込まれます'), '送信リスト: 作業画面の文言');
     }
 
+    // 送れる件数を数える(記録しない)
+    {
+      const page = await (await ctx.req(BASE + '/export', { headers: { cookie } })).text();
+      ok(page.includes('value="listcount"') && page.includes('送れる件数を数える(記録しない)') && page.includes('送信リストだけ作ると同じ条件で、送れる件数を県ごとに数えます。送信履歴には記録せず、CSVも使いません。'), '画面: 送れる件数を数えるボタンと説明');
+      const before = ctx.jobs.started.length;
+      const post = (o) => ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ preset: 'b2b', action: 'listcount', _csrf: csrf, ...o }) });
+      const ng = await post({ pref: ['大阪府', '兵庫県'] });
+      eq([ng.status, ctx.jobs.started.length], [400, before], '件数: 兵庫県は拒否(jobは始まらない)');
+      const ng6 = await post({ pref: ['兵庫県', '岡山県', '徳島県', '香川県', '愛媛県', '高知県'] });
+      eq([ng6.status, ctx.jobs.started.length], [400, before], '件数: 6県は拒否');
+      const okp = await post({ pref: ['大阪府', '京都府'], limit: '3000', direct_days: '30' });
+      eq(okp.status, 303, '件数: 開始');
+      const spec = ctx.jobs.started[ctx.jobs.started.length - 1];
+      ok(spec.args.includes('--dry-run') && spec.args.includes('--no-scan') && spec.args.includes('--direct') && spec.args.includes('--form-found'), '件数: 引数に --dry-run --no-scan --direct');
+      eq(spec.args[spec.args.indexOf('--limit') + 1], '3000', '件数: 上限はそのまま渡す');
+      eq([spec.meta.listOnly, spec.meta.dryRun, spec.meta.countOnly], [true, true, true], '件数: job の meta');
+      // 送信リストだけ作る側には --dry-run が付かない
+      await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ preset: 'b2b', action: 'listonly', _csrf: csrf, pref: ['大阪府'] }) });
+      const lo = ctx.jobs.started[ctx.jobs.started.length - 1];
+      ok(!lo.args.includes('--dry-run') && !lo.meta.countOnly, '送信リストだけ作る: --dry-run なし・countOnly なし');
+      // 作業画面: 県ごとの表・合計・注意書き。CSVのリンクは出さない
+      const cj = ctx.jobs.started.length - 1;
+      const cd = path.join(ctx.exportDir, spec.meta.singleDir);
+      fs.mkdirSync(cd, { recursive: true });
+      fs.writeFileSync(path.join(cd, 'send_DRYRUN.csv'), 'x');
+      fs.writeFileSync(path.join(cd, 'まとめ.txt'), 'まとめ');
+      fs.writeFileSync(path.join(cd, 'result.json'), JSON.stringify({ dryRun: true, listOnly: true, count: 3000, limit: 3000, available: 4321, byPref: { 大阪府: 3000, 京都府: 1321 }, batches: [{ code: 'DRYRUN', count: 3000, file: 'send_DRYRUN.csv' }] }));
+      const jp = await (await ctx.req(BASE + '/jobs/' + cj, { headers: { cookie } })).text();
+      ok(jp.includes('都道府県') && jp.includes('送れる件数') && jp.includes('大阪府') && jp.includes('>3000<') && jp.includes('京都府') && jp.includes('>1321<') && jp.includes('合計 4321社'), '件数: 作業画面に県ごとの表と合計');
+      ok(jp.includes('数えただけです(記録していません)。送るときは『送信リストだけ作る』を押してください'), '件数: 注意書き');
+      ok(!jp.includes('send_DRYRUN.csv') && !jp.includes('送信ツール用CSV') && !jp.includes('まとめ.txt'), '件数: 送信CSVのリンクは出さない');
+      fs.rmSync(cd, { recursive: true, force: true }); // 次のテストが同じ秒の名前のフォルダを作るので片づける
+    }
+
     // グループ別ファイル(診断して文面も作る)
     const scanPost =await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: ['兵庫県'], preset: 'b2b', action: 'scan', _csrf: csrf }) });
     eq(scanPost.status, 303, '診断開始');

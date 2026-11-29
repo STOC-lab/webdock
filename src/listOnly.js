@@ -38,7 +38,19 @@ function pickListCandidates(rows) {
   return { candidates, excluded };
 }
 
-function summaryText({ batches, items, excluded, dryRun, now, preExcluded = {}, reviewCount = 0, loaded = 0, limit = 0, pickedCount = 0, cutCount = 0 }) {
+/** 送れる店(上限で区切る前)の都道府県ごとの件数。多い順(同数は倉庫の並び順)。県が空の店は「(県不明)」 */
+function countByPref(candidates) {
+  const m = {};
+  for (const c of candidates) {
+    const p = String((c.row && c.row.prefecture) || '').trim() || '(県不明)';
+    m[p] = (m[p] || 0) + 1;
+  }
+  const out = {};
+  for (const [k, n] of Object.entries(m).sort((a, b) => b[1] - a[1])) out[k] = n;
+  return out;
+}
+
+function summaryText({ batches, items, excluded, dryRun, now, preExcluded = {}, reviewCount = 0, loaded = 0, limit = 0, pickedCount = 0, cutCount = 0, byPref = {} }) {
   const L = [];
   L.push('【送信リストだけ作る(診断なし・倉庫から直接) まとめ】', '');
   L.push(dryRun
@@ -60,6 +72,9 @@ function summaryText({ batches, items, excluded, dryRun, now, preExcluded = {}, 
   for (const [r, n] of pre) L.push(`  ・${r}: ${n}社`);
   if (!pre.length) L.push('  (なし)');
   const ex = Object.entries(excluded).sort((a, b) => b[1] - a[1]);
+  L.push('', `都道府県ごとの送れる件数(上限で区切る前) 合計 ${pickedCount}社`);
+  for (const [p, n] of Object.entries(byPref)) L.push(`  ・${p}: ${n}社`);
+  if (!Object.keys(byPref).length) L.push('  (なし)');
   L.push('', '送らない理由(候補にした店のうち)');
   for (const [r, n] of ex) L.push(`  ・${r}: ${n}社`);
   if (!ex.length) L.push('  (なし)');
@@ -91,6 +106,7 @@ async function buildListOnlyFiles(opts) {
   // 画像認証などで送れない店は送信履歴に残らず毎回上位に並ぶので、上限は送れない店を外したあと(順序は保つ)に適用する
   const candidates = limit > 0 ? picked.candidates.slice(0, limit) : picked.candidates;
   const pickedCount = picked.candidates.length;
+  const byPref = countByPref(picked.candidates); // 上限で区切る前の全体(県を選ぶ目安)
   const cutCount = pickedCount - candidates.length;
   const storeMap = candidates.length ? await wh.fetchShops(candidates.map((c) => c.shopId)) : new Map();
   const items = [];
@@ -136,9 +152,9 @@ async function buildListOnlyFiles(opts) {
     batches.push({ code, count: parts[i].length, file });
   }
   if (reviewRows.length) put('要確認_freedial.csv', reviewCsvText(reviewRows));
-  put('まとめ.txt', summaryText({ batches, items, excluded, dryRun, now, preExcluded, reviewCount: reviewRows.length, loaded: rows.length, limit, pickedCount, cutCount }));
-  put('result.json', JSON.stringify({ dryRun, withPage: false, direct: true, listOnly: true, note: NOTE, batches, count: items.length, limit, pickedCount, cutCount, excluded, preExcluded, reviewCount: reviewRows.length }, null, 2) + '\n');
-  return { batches, items, excluded, files, pickedCount, cutCount };
+  put('まとめ.txt', summaryText({ batches, items, excluded, dryRun, now, preExcluded, reviewCount: reviewRows.length, loaded: rows.length, limit, pickedCount, cutCount, byPref }));
+  put('result.json', JSON.stringify({ dryRun, withPage: false, direct: true, listOnly: true, note: NOTE, batches, count: items.length, limit, pickedCount, cutCount, available: pickedCount, byPref, excluded, preExcluded, reviewCount: reviewRows.length }, null, 2) + '\n');
+  return { batches, items, excluded, files, pickedCount, cutCount, available: pickedCount, byPref };
 }
 
 module.exports = { buildListOnlyFiles, pickListCandidates, NOTE };
