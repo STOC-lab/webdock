@@ -15,6 +15,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # 本番(VPS)と同じ日本時間で動かす。テストには日本時間を前提にした日時の期待値がある(GitHubの既定はUTC)
+      TZ: Asia/Tokyo
 
     steps:
       - name: Checkout
