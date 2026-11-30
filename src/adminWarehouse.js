@@ -37,6 +37,7 @@ const MAX_UPLOAD_FILES = 200;
 const MAX_ZIP_ENTRY_BYTES = 600 * 1024 * 1024;
 const MAX_ZIP_TOTAL_BYTES = 3 * 1024 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 2000;
+const MAX_CATEGORY_WORDS = 80; // 業種キーワードの語数の上限。業種グループを全部選ぶと64語になるため80
 const IMPORT_PATTERN = 'gmp_*.csv';
 const GMP_CSV = /^gmp_.+\.csv$/i;
 const EXPORT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.csv$/;
@@ -207,7 +208,7 @@ function buildPromoteArgs(body, { mode, exportDir, now }) {
   if (preset === 'b2b') {
     const raw = mainCategoryFromBody(body) || DEFAULT_MAIN_CATEGORY;
     const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
-    if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
+    if (!cats.length || cats.length > MAX_CATEGORY_WORDS || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
       return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
     }
     args.push('--main-category', cats.join(','), '--no-rules');
@@ -256,7 +257,7 @@ function buildB2bScanArgs(body, { exportDir, now }) {
   }
   const raw = mainCategoryFromBody(body) || DEFAULT_MAIN_CATEGORY;
   const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
-  if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
+  if (!cats.length || cats.length > MAX_CATEGORY_WORDS || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
     return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
   }
   const args = ['cli/batch-scan.js', '--source', 'warehouse', '--template', 'b2b', '--prefecture', prefs.join(','), '--main-category', cats.join(',')];
@@ -297,7 +298,7 @@ function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
   }
   const raw = mainCategoryFromBody(body) || DEFAULT_MAIN_CATEGORY;
   const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
-  if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
+  if (!cats.length || cats.length > MAX_CATEGORY_WORDS || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
     return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
   }
   const args = ['cli/batch-scan.js', '--source', 'warehouse', '--template', 'b2b', '--prefecture', prefs.join(','), '--main-category', cats.join(','), '--form-found'];
@@ -338,7 +339,7 @@ function buildPhoneListArgs(body, { exportDir, now }) {
   const raw = String(body.main_category || '').trim();
   if (raw) {
     const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
-    if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
+    if (!cats.length || cats.length > MAX_CATEGORY_WORDS || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
       return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
     }
     args.push('--main-category', cats.join(','));

@@ -164,6 +164,13 @@ function multipart(fields, files) {
     eq(mc(buildPromoteArgs({ pref: ['大阪府'], preset: 'b2b' }, { mode: 'report', exportDir, now: NOW }).args), DEF, 'CSV作成: 何も選ばず空=既定');
     ok(!buildPromoteArgs({ pref: ['大阪府'], preset: 'meo', industry_group: ['beauty'] }, { mode: 'report', exportDir, now: NOW }).args.includes('--main-category'), 'MEO用はグループを見ない');
     ok(buildB2bScanArgs({ pref: ['大阪府'], industry_group: ['beauty'], main_category: 'あ'.repeat(21) }, { exportDir, now: NOW }).error, '追加キーワードが長すぎるとエラー');
+    const allGroups = require('../src/industryGroups').INDUSTRY_GROUPS.map((g) => g.id);
+    const all = buildB2bScanArgs({ pref: ['大阪府'], industry_group: allGroups }, { exportDir, now: NOW });
+    ok(!all.error, '業種グループを全部選んでもエラーにならない');
+    eq(mc(all.args).split(',').length, 64, '全グループ: 64語が --main-category に入る');
+    const many = Array.from({ length: 81 }, (_, i) => '語' + i).join('、');
+    ok(buildB2bScanArgs({ pref: ['大阪府'], main_category: many }, { exportDir, now: NOW }).error, '81語はエラー');
+    ok(!buildB2bScanArgs({ pref: ['大阪府'], main_category: many.split('、').slice(0, 80).join('、') }, { exportDir, now: NOW }).error, '80語はOK');
   }
 
   // IPの判定: 外から直接つないだ相手のヘッダは信用しない
