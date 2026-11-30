@@ -157,6 +157,7 @@ GRANT SELECT ON stoc_sales.store_flags TO 'stoc_wh'@'localhost';
 - 末尾に追加される列: `業種区分` `件名` `本文文字数` `短縮本文` `使用本文`(標準/短縮) `問い合わせURL` `画像認証` `営業お断り`。`本文` は標準本文。
 - 文面は `templates/outreach-b2b.txt` / `outreach-b2b-short.txt` / `outreach-b2b-subjects.txt`、差出人は `outreach-config.json`。
 - 管理画面(`/admin/warehouse` の「取り出し」→ 工場・建設用)の「診断して文面も作る」ボタンで同じ処理を実行できる(同時5件・結果は `b2b_scan_<日時>.csv`)。1サイト1〜3秒で、2,000サイトでおよそ1時間前後。
+- 「取り出し」画面の工場・建設用の主業種は、業種グループ(工場・製造・建設/エステ・健康系/美容室・ネイル・まつげ/リフォーム・建築系/飲食)のレ点を選ぶだけで入る(定義は `src/industryGroups.js`)。グループにない業種は「追加のキーワード」欄に足す。選んだグループと追加キーワードはサーバー側で重複なしに合成して `--main-category` に渡す(何も選ばず空のときは今までどおり工場・製造・建設)。
 - 営業お断りの検出: `node cli/find-forms.js --source warehouse ...` がフォームのページ(とトップ)の「営業お断り」の記載を `form_no_sales` に記録する。`warehouse-promote --form-found` も該当店を外し「営業お断りで除外: N」を表示。列がない(`sql/warehouse_migrate_004.sql` 未適用)ときは警告を出して絞り込みをスキップする。
 
 #### 5-1b. 単一本文で送る(標準・推奨。結果がSTOC営業管理へ戻る)

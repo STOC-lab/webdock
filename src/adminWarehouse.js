@@ -52,7 +52,7 @@ const GROUP_FILE = /^(?:group_[a-z_]+_(?:\d+件(?:_確認用)?\.csv|本文\.txt|
 const SINGLE_FILE = /^(?:send_(?:(?:sender|whd)_\d{8}_\d{6}_[0-9a-f]{4}|DRYRUN(?:-\d{1,2})?)\.csv|確認用\.csv|要確認_freedial\.csv|本文\.txt|まとめ\.txt|result\.json)$/;
 const SENDER_CODE = /^(?:(?:sender|whd)_\d{8}_\d{6}_[0-9a-f]{4}|DRYRUN(?:-\d{1,2})?)$/;
 const GROUP_TEXT_MAX = 64 * 1024; // 画面に出す本文の上限
-const DEFAULT_MAIN_CATEGORY = '製造,加工,建設,工事,工務店,板金,鉄工,製作所,塗装,設備,機械,金属,工場,整備';
+const { INDUSTRY_GROUPS, DEFAULT_MAIN_CATEGORY, mergeKeywords } = require('./industryGroups'); // 既定は業種グループ factory と同じ並び
 const VIEWS = path.join(__dirname, '..', 'views', 'admin');
 
 // ---- 小さな道具 ----
@@ -186,6 +186,11 @@ function extractZip(zipPath, destDir, limits = {}) {
 
 // ---- 取り出し(promote)の引数づくり ----
 
+/** 取り出し画面の主業種: 選んだ業種グループ(industry_group)と追加キーワード(main_category)を合成する。どちらも空なら空文字(呼び出し側で既定値)。 */
+function mainCategoryFromBody(body) {
+  return mergeKeywords(body.industry_group, body.main_category);
+}
+
 /** 取り出し画面のフォーム内容 → warehouse-promote.js に渡す引数の配列。入力が不正なら { error } */
 function buildPromoteArgs(body, { mode, exportDir, now }) {
   const prefs = toList(body.pref).filter((p, i, a) => a.indexOf(p) === i);
@@ -200,7 +205,7 @@ function buildPromoteArgs(body, { mode, exportDir, now }) {
   }
   const args = ['cli/warehouse-promote.js', '--prefecture', prefs.join(',')];
   if (preset === 'b2b') {
-    const raw = String(body.main_category || '').trim() || DEFAULT_MAIN_CATEGORY;
+    const raw = mainCategoryFromBody(body) || DEFAULT_MAIN_CATEGORY;
     const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
     if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
       return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
@@ -249,7 +254,7 @@ function buildB2bScanArgs(body, { exportDir, now }) {
     limit = Number(String(body.limit).trim());
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000000) return { error: '上限件数は1以上の整数で入力してください。' };
   }
-  const raw = String(body.main_category || '').trim() || DEFAULT_MAIN_CATEGORY;
+  const raw = mainCategoryFromBody(body) || DEFAULT_MAIN_CATEGORY;
   const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
   if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
     return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
@@ -290,7 +295,7 @@ function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
     limit = Number(String(body.limit).trim());
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000000) return { error: '上限件数は1以上の整数で入力してください。' };
   }
-  const raw = String(body.main_category || '').trim() || DEFAULT_MAIN_CATEGORY;
+  const raw = mainCategoryFromBody(body) || DEFAULT_MAIN_CATEGORY;
   const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
   if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
     return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
@@ -882,7 +887,7 @@ function registerAdminWarehouse(app, deps = {}) {
 
   // ===== 取り出し(CSVを作る) =====
   const exportPage = (req, res, extra = {}, status = 200) => page(req, res, 'export', {
-    nav: 'export', prefectures: PREFECTURES, defaultMain: DEFAULT_MAIN_CATEGORY, exports: listExports(), groupDirs: listGroupDirs(), form: {}, phoneForm: null, ...extra,
+    nav: 'export', prefectures: PREFECTURES, industryGroups: INDUSTRY_GROUPS, exports: listExports(), groupDirs: listGroupDirs(), form: {}, phoneForm: null, ...extra,
   }, status);
   router.get('/export', wrap((req, res) => exportPage(req, res)));
   router.post('/export', wrap(async (req, res) => {

@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const express = require('express');
-const { registerAdminWarehouse, buildPromoteArgs, buildB2bScanArgs, sanitizeFileName, extractZip, clientIp } = require('../src/adminWarehouse');
+const { registerAdminWarehouse, buildPromoteArgs, buildB2bScanArgs, buildListOnlyArgs, sanitizeFileName, extractZip, clientIp } = require('../src/adminWarehouse');
 const { createJobRunner } = require('../src/adminJobs');
 
 let pass = 0, fail = 0;
@@ -148,6 +148,23 @@ function multipart(fields, files) {
     eq(buildB2bScanArgs({ pref: ['大阪府'], send_mode: 'stoc', direct_days: 'abc' }, { exportDir, now: NOW }).args, buildB2bScanArgs({ pref: ['大阪府'] }, { exportDir, now: NOW }).args, '営業管理経由では日数を見ない・引数は今までどおり');
   }
 
+  // 業種グループ: グループ選択 + 追加キーワードが --main-category に入る。何も選ばず空なら今までの既定と同じ
+  {
+    const DEF = '製造,加工,建設,工事,工務店,板金,鉄工,製作所,塗装,設備,機械,金属,工場,整備';
+    const mc = (a) => a[a.indexOf('--main-category') + 1];
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'], industry_group: ['beauty'], main_category: '' }, { exportDir, now: NOW }).args), '美容院,美容室,ヘアサロン,理容,床屋,ネイル,まつげ,アイラッシュ', '診断: グループだけ');
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'], industry_group: 'beauty', main_category: 'ネイル、歯科' }, { exportDir, now: NOW }).args), '美容院,美容室,ヘアサロン,理容,床屋,ネイル,まつげ,アイラッシュ,歯科', '診断: 文字列1つのグループ+追加・重複なし');
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'] }, { exportDir, now: NOW }).args), DEF, '診断: 何も選ばず空=今までの既定');
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'], industry_group: ['factory'], main_category: '' }, { exportDir, now: NOW }).args), DEF, '診断: factoryだけ=今までの既定と同じ');
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'], industry_group: ['zzz'] }, { exportDir, now: NOW }).args), DEF, '診断: 未知のグループだけ=既定');
+    eq(mc(buildListOnlyArgs({ pref: ['大阪府'], industry_group: ['food'] }, { exportDir, now: NOW }).args).split(',').slice(0, 3), ['飲食', 'レストラン', '食堂'], '送信リスト: グループ');
+    eq(mc(buildListOnlyArgs({ pref: ['大阪府'], industry_group: ['factory'] }, { exportDir, now: NOW, dryRun: true }).args), DEF, '件数を数える: factory=既定');
+    eq(mc(buildPromoteArgs({ pref: ['大阪府'], preset: 'b2b', industry_group: ['reform'], main_category: 'ネイル' }, { mode: 'report', exportDir, now: NOW }).args).split(',').slice(-1), ['ネイル'], 'CSV作成: グループ+追加');
+    eq(mc(buildPromoteArgs({ pref: ['大阪府'], preset: 'b2b' }, { mode: 'report', exportDir, now: NOW }).args), DEF, 'CSV作成: 何も選ばず空=既定');
+    ok(!buildPromoteArgs({ pref: ['大阪府'], preset: 'meo', industry_group: ['beauty'] }, { mode: 'report', exportDir, now: NOW }).args.includes('--main-category'), 'MEO用はグループを見ない');
+    ok(buildB2bScanArgs({ pref: ['大阪府'], industry_group: ['beauty'], main_category: 'あ'.repeat(21) }, { exportDir, now: NOW }).error, '追加キーワードが長すぎるとエラー');
+  }
+
   // IPの判定: 外から直接つないだ相手のヘッダは信用しない
   const fakeReq = (peer, h) => ({ socket: { remoteAddress: peer }, headers: h });
   eq(clientIp(fakeReq('198.51.100.7', { 'x-forwarded-for': '203.0.113.10', 'x-real-ip': '203.0.113.10' })), '198.51.100.7', '非loopbackの偽ヘッダは無視');
@@ -265,6 +282,26 @@ function multipart(fields, files) {
     eq((await ctx.req(BASE + '/link', { method: 'POST', headers: { ...URLENC, cookie }, body: form({}) })).status, 403, 'つなぐもCSRF必須');
     await ctx.req(BASE + '/link', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ _csrf: csrf }) });
     eq(ctx.jobs.started[2].args, ['cli/warehouse-import.js', '--link-only', '--carry-forms'], 'つなぐの引数');
+    // 業種グループ(HTTP経由): 選んだグループ+追加キーワードがジョブの --main-category になる
+    {
+      const mcOf = (j) => j.args[j.args.indexOf('--main-category') + 1];
+      const n0 = ctx.jobs.started.length;
+      await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: ['大阪府'], preset: 'b2b', size: 'none', action: 'scan', industry_group: ['beauty', 'food'], main_category: '歯科', _csrf: csrf }) });
+      const g = mcOf(ctx.jobs.started[n0]).split(',');
+      ok(g[0] === '美容院' && g.includes('洋菓子') && g[g.length - 1] === '歯科' && g.length === 8 + 16 + 1, '診断: グループ2つ+追加がジョブ引数に入る');
+      await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: ['大阪府'], preset: 'b2b', size: 'none', action: 'listonly', industry_group: ['reform'], main_category: '', _csrf: csrf }) });
+      eq(mcOf(ctx.jobs.started[n0 + 1]).split(',').length, 15, '送信リスト: グループがジョブ引数に入る');
+      await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: ['大阪府'], preset: 'b2b', size: 'none', action: 'listcount', industry_group: ['beauty'], _csrf: csrf }) });
+      ok(mcOf(ctx.jobs.started[n0 + 2]).startsWith('美容院,') && ctx.jobs.started[n0 + 2].args.includes('--count-only'), '件数を数える: 同じ合成が効く');
+      await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: ['大阪府'], preset: 'b2b', size: 'none', action: 'listonly', main_category: '', _csrf: csrf }) });
+      eq(mcOf(ctx.jobs.started[n0 + 3]), '製造,加工,建設,工事,工務店,板金,鉄工,製作所,塗装,設備,機械,金属,工場,整備', '何も選ばず空=今までの既定と同じ引数');
+      // 画面: 初回は factory だけ選択・追加欄は空。エラーで戻ったら選択と追加キーワードを復元
+      const first = await (await ctx.req(BASE + '/export', { headers: { cookie } })).text();
+      ok(/value="factory" checked/.test(first) && !/value="beauty" checked/.test(first) && /name="main_category" rows="3"><\/textarea>/.test(first), '初回: factoryだけチェック・追加欄は空');
+      const back = await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: [], preset: 'b2b', size: 'none', action: 'scan', industry_group: ['beauty'], main_category: '歯科', _csrf: csrf }) });
+      const bh = await back.text();
+      ok(back.status === 400 && /value="beauty" checked/.test(bh) && !/value="factory" checked/.test(bh) && />歯科<\/textarea>/.test(bh), '再表示: 選んだグループと追加キーワードを復元');
+    }
     // 実行中は断る
     ctx.jobs.setBusy(true);
     const busy = await ctx.req(BASE + '/link', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ _csrf: csrf }) });
