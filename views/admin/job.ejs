@@ -3,6 +3,7 @@
   <h1>#<%= job.id %> <%= job.title %></h1>
   <p>状態: <span class="adm-badge adm-<%= job.status %>" id="status"><%= job.status === 'running' ? '実行中…' : job.status === 'success' ? '成功' : '失敗' %></span>
     <span class="adm-help" id="times">開始 <%= fmtTime(job.startedAt) %><%= job.endedAt ? ' ／ 終了 ' + fmtTime(job.endedAt) : '' %></span></p>
+  <% if (job.form && Object.keys(job.form).length) { %><p><a class="adm-btn adm-link" id="backform" href="<%= BASE %>/export?from=<%= job.id %>">この条件で取り出し画面に戻る(条件を足して作り直す)</a></p><% } %>
   <% if (job.meta && job.meta.direct) { %><p class="adm-help">送り方: 倉庫から直接(営業管理には登録しません)</p><% } %>
   <% if (job.meta && job.meta.listOnly) { %><p class="adm-help">診断なし・倉庫から直接。営業管理には登録していません。送信結果は毎時自動で倉庫に取り込まれます</p><% } %>
   <div id="dl"><% if (job.downloadUrl) { %>

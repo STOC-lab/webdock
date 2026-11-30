@@ -15,6 +15,7 @@
   var pSize = pf.size || 'none';
 %>
 <section class="adm-card">
+  <% if (typeof restored !== 'undefined' && restored) { %><p class="adm-help" id="restored"><%= restored === 'job' ? '#' + restoredId + ' の条件を入れています' : '前回の条件を入れています' %> ・ <a href="<%= BASE %>/export?reset=1">初期状態に戻す</a></p><% } %>
   <h1>取り出し(営業管理に入れるCSVを作る)</h1>
   <p class="adm-help">倉庫から、まだ営業管理に入っていない店を選んでCSV(Shift_JIS)にします。</p>
   <form method="post" action="<%= BASE %>/export" id="exform">

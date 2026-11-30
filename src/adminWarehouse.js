@@ -886,10 +886,54 @@ function registerAdminWarehouse(app, deps = {}) {
   }
 
   // ===== 取り出し(CSVを作る) =====
+  // 取り出しフォームの条件を保存する(ブラウザの「戻る」で条件が消えないように)。
+  // 作業の記録(メモリ)に付ける + 「最後に使った条件」をJSONファイルに残す(再起動しても残る。管理画面は1人で使う前提)
+  const lastFormFile = path.resolve(deps.lastFormFile || process.env.WAREHOUSE_LAST_FORM_FILE || path.join(__dirname, '..', 'data', 'export_last_form.json'));
+  function pickForm(body) {
+    const out = {};
+    for (const [k, v] of Object.entries(body || {})) {
+      if (k === '_csrf' || k === 'action' || !/^[a-z_]{1,40}$/.test(k)) continue;
+      const vals = (Array.isArray(v) ? v : [v]).filter((x) => typeof x === 'string').map((x) => x.slice(0, 500)).slice(0, 100);
+      if (!vals.length) continue;
+      out[k] = Array.isArray(v) ? vals : vals[0];
+    }
+    return out;
+  }
+  function loadLastForm() {
+    try {
+      const o = JSON.parse(fs.readFileSync(lastFormFile, 'utf8'));
+      return o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length ? pickForm(o) : null;
+    } catch { return null; }
+  }
+  function saveLastForm(form) {
+    try {
+      fs.mkdirSync(path.dirname(lastFormFile), { recursive: true });
+      const tmpFile = lastFormFile + '.tmp';
+      fs.writeFileSync(tmpFile, JSON.stringify(form), 'utf8');
+      fs.renameSync(tmpFile, lastFormFile);
+    } catch (e) { console.error('[admin] 取り出し条件を保存できませんでした:', e && e.message); }
+  }
+  // 取り出しフォームから作業を始める(条件を作業の記録と「最後の条件」に残す)
+  function startExportJob(req, opts) {
+    const form = pickForm(req.body);
+    const r = jobs.start({ ...opts, form });
+    if (r.ok) saveLastForm(form);
+    return r;
+  }
   const exportPage = (req, res, extra = {}, status = 200) => page(req, res, 'export', {
     nav: 'export', prefectures: PREFECTURES, industryGroups: INDUSTRY_GROUPS, exports: listExports(), groupDirs: listGroupDirs(), form: {}, phoneForm: null, ...extra,
   }, status);
-  router.get('/export', wrap((req, res) => exportPage(req, res)));
+  router.get('/export', wrap((req, res) => {
+    // ?reset=1 は初期状態。?from=<作業ID> はその作業の条件。何も無ければ最後に使った条件(「戻る」対策。サーバー側で埋める)
+    if (req.query.reset) return exportPage(req, res);
+    if (req.query.from !== undefined) {
+      const j = /^\d{1,9}$/.test(String(req.query.from)) ? jobs.get(req.query.from) : null;
+      if (j && j.form && Object.keys(j.form).length) return exportPage(req, res, { form: j.form, restored: 'job', restoredId: j.id });
+      return exportPage(req, res);
+    }
+    const last = loadLastForm();
+    return exportPage(req, res, last ? { form: last, restored: 'last' } : {});
+  }));
   router.post('/export', wrap(async (req, res) => {
     // 電話営業リスト(別フォーム)。preset の判定より前に分岐する
     if (req.body.action === 'phonelist') {
@@ -905,7 +949,7 @@ function registerAdminWarehouse(app, deps = {}) {
     if (req.body.action === 'listonly') {
       const lb = buildListOnlyArgs(req.body, { exportDir, now: now() });
       if (lb.error) return exportPage(req, res, { error: lb.error, form: req.body }, 400);
-      const lr = jobs.start({
+      const lr = startExportJob(req, {
         title: '送信リストだけ作る(診断なし・倉庫から直接)',
         args: lb.args, meta: { singleDir: lb.singleDir, withPage: false, direct: true, listOnly: true },
       });
@@ -915,7 +959,7 @@ function registerAdminWarehouse(app, deps = {}) {
     if (req.body.action === 'listcount') {
       const cb = buildListOnlyArgs(req.body, { exportDir, now: now(), dryRun: true });
       if (cb.error) return exportPage(req, res, { error: cb.error, form: req.body }, 400);
-      const cr = jobs.start({
+      const cr = startExportJob(req, {
         title: '送れる件数を数える(記録しない)',
         args: cb.args, meta: { singleDir: cb.singleDir, withPage: false, direct: true, listOnly: true, dryRun: true, countOnly: true },
       });
@@ -929,7 +973,7 @@ function registerAdminWarehouse(app, deps = {}) {
       }
       const sb = req.body.preset === 'stocsent' ? buildStocSentScanArgs(req.body, { exportDir, now: now() }) : buildB2bScanArgs(req.body, { exportDir, now: now() });
       if (sb.error) return exportPage(req, res, { error: sb.error, form: req.body }, 400);
-      const sr = jobs.start({
+      const sr = startExportJob(req, {
         title: sb.direct ? '診断して文面も作る(倉庫から直接・御社専用ページ付き)' : (sb.withPage ? '診断して文面も作る(御社専用ページ付き)' : '診断して文面も作る'),
         args: sb.args, meta: { exportFile: sb.exportFile, singleDir: sb.singleDir, withPage: sb.withPage, ...(sb.direct ? { direct: true } : {}) },
       });
@@ -940,7 +984,7 @@ function registerAdminWarehouse(app, deps = {}) {
     const built = buildPromoteArgs(req.body, { mode, exportDir, now: now() });
     if (built.error) return exportPage(req, res, { error: built.error, form: req.body }, 400);
     const title = mode === 'report' ? '件数の確認' : (built.preset === 'b2b' ? '工場・建設用CSVを作る' : 'MEO用CSVを作る');
-    const r = jobs.start({ title, args: built.args, meta: { exportFile: built.exportFile } });
+    const r = startExportJob(req, { title, args: built.args, meta: { exportFile: built.exportFile } });
     if (!r.ok) return exportPage(req, res, { error: r.message, runningId: r.runningId, form: req.body }, 409);
     res.redirect(303, `${BASE}/jobs/${r.id}`);
   }));
