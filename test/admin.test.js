@@ -320,7 +320,7 @@ function multipart(fields, files) {
         const g0 = await (await fresh.req(BASE + '/export', { headers: { cookie: ck } })).text();
         ok(!g0.includes('前回の条件を入れています') && /value="factory" checked/.test(g0), '保存前: 初期状態・注記なし');
         eq((await fresh.req(BASE + '/export?from=1', { headers: { cookie: ck } })).status, 200, '作業が無いときの ?from= もエラーにならない');
-        const cond = { pref: ['大阪府', '京都府'], preset: 'b2b', size: 'exclude_large', action: 'listcount', industry_group: ['beauty', 'food'], main_category: '歯科、整体', limit: '1234', send_mode: 'direct', direct_days: '45', _csrf: cs };
+        const cond = { pref: ['大阪府', '京都府'], preset: 'b2b', size: 'exclude_large', action: 'listcount', industry_group: ['beauty', 'food'], main_category: '歯科、整体', limit: '1234', send_mode: 'direct', direct_days: '45', param_shop_id: '1', _csrf: cs };
         const pr = await fresh.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie: ck }, body: form(cond) });
         eq(pr.status, 303, '条件つきで作業開始');
         const saved = fresh.jobs.started[0].form;
@@ -333,6 +333,7 @@ function multipart(fields, files) {
           ok(/value="beauty" checked/.test(h) && /value="food" checked/.test(h) && !/value="factory" checked/.test(h), m + ': 業種グループ');
           ok(/>歯科、整体<\/textarea>/.test(h), m + ': 追加キーワード');
           ok(/value="1234"/.test(h) && /value="45"/.test(h) && /name="send_mode" value="direct" checked/.test(h) && /name="size" value="exclude_large" checked/.test(h), m + ': 上限・日数・送り方・規模');
+          ok(/name="param_shop_id" value="1" checked/.test(h), m + ': お店発見伝用のチェック');
         };
         const hf = await (await fresh.req(BASE + '/export?from=1', { headers: { cookie: ck } })).text();
         chk(hf, '?from=');
@@ -341,7 +342,7 @@ function multipart(fields, files) {
         chk(hl, '前回条件');
         ok(hl.includes('前回の条件を入れています') && hl.includes('/export?reset=1'), '前回条件の注記と初期化リンク');
         const hr = await (await fresh.req(BASE + '/export?reset=1', { headers: { cookie: ck } })).text();
-        ok(/value="factory" checked/.test(hr) && !/value="beauty" checked/.test(hr) && !/name="pref" value="大阪府" checked/.test(hr) && !hr.includes('前回の条件を入れています'), 'reset=1: 初期状態');
+        ok(!/name="param_shop_id"[^>]*checked/.test(hr) && /value="factory" checked/.test(hr) && !/value="beauty" checked/.test(hr) && !/name="pref" value="大阪府" checked/.test(hr) && !hr.includes('前回の条件を入れています'), 'reset=1: 初期状態');
         const hx = await fresh.req(BASE + '/export?from=999', { headers: { cookie: ck } });
         const hxt = await hx.text();
         ok(hx.status === 200 && /value="factory" checked/.test(hxt) && !hxt.includes('の条件を入れています'), '存在しないジョブID: 初期状態');
@@ -453,6 +454,30 @@ function multipart(fields, files) {
       eq([spec.meta.direct, spec.meta.listOnly, spec.meta.withPage], [true, true, false], '送信リスト: job の meta');
       const lj = await (await ctx.req(BASE + '/jobs/' + ctx.jobs.started.length, { headers: { cookie } })).text();
       ok(lj.includes('診断なし・倉庫から直接。営業管理には登録していません。送信結果は毎時自動で倉庫に取り込まれます'), '送信リスト: 作業画面の文言');
+    }
+
+    // お店発見伝用([param3] に店IDを入れる)
+    {
+      const page = await (await ctx.req(BASE + '/export', { headers: { cookie } })).text();
+      ok(page.includes('name="param_shop_id"') && page.includes('お店発見伝用([param3] に店IDを入れる)') && page.includes('w123 のような店ID'), '画面: お店発見伝用のチェックと説明');
+      ok(!/name="param_shop_id"[^>]*checked/.test(page), '画面: 初期はチェックなし');
+      const post = (o) => ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ preset: 'b2b', _csrf: csrf, pref: ['大阪府'], ...o }) });
+      const last = () => ctx.jobs.started[ctx.jobs.started.length - 1];
+      await post({ action: 'listonly', param_shop_id: '1' });
+      ok(last().args.includes('--param3-shop-id') && last().meta.param3ShopId === true, 'お店発見伝用: チェックで --param3-shop-id が付く');
+      const withJob = ctx.jobs.started.length;
+      const jp = await (await ctx.req(BASE + '/jobs/' + withJob, { headers: { cookie } })).text();
+      ok(jp.includes('[param3]: 店ID(本文のURLに &amp;id=[param3] を付けてください)'), 'お店発見伝用: 作業画面の注意');
+      await post({ action: 'listonly' });
+      ok(!last().args.includes('--param3-shop-id') && !last().meta.param3ShopId, 'お店発見伝用: チェックなしなら付かない');
+      const jp0 = await (await ctx.req(BASE + '/jobs/' + ctx.jobs.started.length, { headers: { cookie } })).text();
+      ok(!jp0.includes('[param3]: 店ID'), 'お店発見伝用: チェックなしなら注意は出ない');
+      await post({ action: 'listcount', param_shop_id: '1' });
+      ok(!last().args.includes('--param3-shop-id'), 'お店発見伝用: 件数を数えるボタンでは付けない');
+      await post({ action: 'make', param_shop_id: '1' });
+      ok(!last().args.includes('--param3-shop-id'), 'お店発見伝用: CSVを作るでは付かない');
+      await post({ action: 'scan', param_shop_id: '1' });
+      ok(!last().args.includes('--param3-shop-id'), 'お店発見伝用: 診断して文面も作るでは付かない');
     }
 
     // 送れる件数を数える(記録しない)

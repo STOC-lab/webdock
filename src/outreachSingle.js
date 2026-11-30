@@ -124,7 +124,8 @@ function reviewCsvText(reviewRows) {
 
 /** 送信ツール用の1行(9列・位置固定)。col3=[name]=指摘の一文、col4=[param1]=ドメイン(専用ページ版はページのURL)、col6 は STOC と同じ書式 */
 function senderRow(it, code) {
-  return [it.formUrl, it.company, it.sentence, it.pageUrl || it.domain, it.audience, S.ratingInfo(it.store), code, S.contactPhone(it.store), it.store.address || ''];
+  // col6=[param3]。お店発見伝用(it.param3 が文字列)のときだけ、評価・口コミの代わりに店ID(w123 など。空欄もある)を入れる
+  return [it.formUrl, it.company, it.sentence, it.pageUrl || it.domain, it.audience, typeof it.param3 === 'string' ? it.param3 : S.ratingInfo(it.store), code, S.contactPhone(it.store), it.store.address || ''];
 }
 
 /**

@@ -307,7 +307,10 @@ function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
   const singleDir = uniqueDirName(dryRun ? 'count' : 'b2b', now, exportDir);
   args.push('--limit', String(limit), '--single-out', path.join(exportDir, singleDir), '--direct', '--no-scan', '--min-days-since-sent-wh', String(days));
   if (dryRun) args.push('--dry-run', '--count-only'); // 数えるだけ: 倉庫の送信履歴に何も書かず、送信用CSVも作らない
-  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}) };
+  // お店発見伝用: [param3] に店IDを入れる(送信リストを作るときだけ。件数を数えるときはCSVを作らないので付けない)
+  const param3ShopId = !!body.param_shop_id && !dryRun;
+  if (param3ShopId) args.push('--param3-shop-id');
+  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}), ...(param3ShopId ? { param3ShopId: true } : {}) };
 }
 
 /**
@@ -727,7 +730,7 @@ function registerAdminWarehouse(app, deps = {}) {
       .map((b) => ({ code: b.code, count: Number(b.count) || 0, file: `send_${b.code}.csv`, url: url(`send_${b.code}.csv`) }));
     const link = (n) => (g.names.includes(n) ? { name: n, url: url(n) } : null);
     return {
-      dirName, dryRun: !!r.dryRun, withPage: !!r.withPage, direct: !!r.direct, listOnly: !!r.listOnly, count: Number(r.count) || 0, batches,
+      dirName, dryRun: !!r.dryRun, withPage: !!r.withPage, direct: !!r.direct, listOnly: !!r.listOnly, param3ShopId: !!r.param3ShopId, count: Number(r.count) || 0, batches,
       freedial: link('要確認_freedial.csv'), reviewCount: Number(r.reviewCount) || 0,
       limit: Number(r.limit) || 0, available: Number(r.available) || 0,
       byPref: Array.isArray(r.byPref) ? r.byPref.filter((x) => Array.isArray(x) && x.length === 2).map(([pref, n]) => ({ pref: String(pref), n: Number(n) || 0 })) : [], // [[県, 件数], ...]
@@ -952,7 +955,7 @@ function registerAdminWarehouse(app, deps = {}) {
       if (lb.error) return exportPage(req, res, { error: lb.error, form: req.body }, 400);
       const lr = startExportJob(req, {
         title: '送信リストだけ作る(診断なし・倉庫から直接)',
-        args: lb.args, meta: { singleDir: lb.singleDir, withPage: false, direct: true, listOnly: true },
+        args: lb.args, meta: { singleDir: lb.singleDir, withPage: false, direct: true, listOnly: true, ...(lb.param3ShopId ? { param3ShopId: true } : {}) },
       });
       if (!lr.ok) return exportPage(req, res, { error: lr.message, runningId: lr.runningId, form: req.body }, 409);
       return res.redirect(303, `${BASE}/jobs/${lr.id}`);

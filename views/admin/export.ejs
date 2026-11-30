@@ -78,6 +78,8 @@
       <button class="adm-btn adm-btn2" type="submit" name="action" value="listonly" id="listonlybtn">送信リストだけ作る(診断なし・倉庫から直接)</button>
       <button class="adm-btn adm-btn2" type="submit" name="action" value="listcount" id="listcountbtn">送れる件数を数える(記録しない)</button>
     </div>
+    <label class="adm-check" id="param3box"><input type="checkbox" name="param_shop_id" value="1" <%= f.param_shop_id ? 'checked' : '' %>> お店発見伝用([param3] に店IDを入れる)</label>
+    <p class="adm-help" id="param3help">本文のURLに &amp;id=[param3] を付けると、申込がどの店から来たかが自動でわかります。チェックすると [param3] には評価・口コミの代わりに w123 のような店IDが入ります。「送信リストだけ作る」のときだけ効きます。</p>
     <p class="adm-help" id="listcounthelp">送信リストだけ作ると同じ条件で、送れる件数を県ごとに数えます。送信履歴には記録せず、CSVも使いません。</p>
     <p class="adm-help" id="listonlyhelp">「送信リストだけ作る」は工場・建設用だけです。無料掲載の案内など、文面を送信ツール側で決める送信用です。診断・専用ページはなく、倉庫のフォームが見つかった店から送信用CSVだけを作り、送ったことは倉庫の送信履歴に記録します(営業管理には登録しません。結果は毎時自動で取り込まれます)。<%= directNg.join('・') %> は選べません。使う欄: 県・主業種キーワード・規模・上限件数・「倉庫の送信履歴で外す日数」。</p>
     <p class="adm-help" id="scanhelp">「診断して文面も作る」は工場・建設用と、送信成功済みの店だけです。各サイトを診断し、問い合わせ用の文面(件名・本文)つきのCSV(UTF-8)を作ります。出力済みの印は付きません。1サイト1〜3秒ほどかかり、2,000サイトでおよそ1時間前後です(この間、他の作業は始められません)。</p>
@@ -146,6 +148,8 @@
     document.getElementById('scanhelp').style.display = b || st ? '' : 'none';
     document.getElementById('listonlybtn').style.display = b ? '' : 'none';
     document.getElementById('listonlyhelp').style.display = b ? '' : 'none';
+    document.getElementById('param3box').style.display = b ? '' : 'none';
+    document.getElementById('param3help').style.display = b ? '' : 'none';
     document.getElementById('listcountbtn').style.display = b ? '' : 'none';
     document.getElementById('listcounthelp').style.display = b ? '' : 'none';
     document.getElementById('makebtn').style.display = st ? 'none' : '';

@@ -460,6 +460,7 @@ function parseArgs(argv) {
     else if (k === '--min-days-since-sent') a.minDaysSinceSent = parseInt(argv[++i], 10);
     else if (k === '--direct') a.direct = true;
     else if (k === '--no-scan') a.noScan = true;
+    else if (k === '--param3-shop-id') a.param3ShopId = true; // お店発見伝用: [param3] に店IDを入れる(送信リストだけ作るときだけ)
     else if (k === '--min-days-since-sent-wh') a.minDaysSinceSentWh = parseInt(argv[++i], 10);
     else if (k === '--dry-run') a.dryRun = true;
     else if (k === '--count-only') { a.countOnly = true; a.dryRun = true; } // 件数だけ数える(送信用CSVも作らず、倉庫にも書かない)
@@ -481,6 +482,7 @@ function directArgsError(a) {
 function noScanArgsError(a) {
   if (a.noScan && !a.direct) return '--no-scan は --direct と一緒のときだけ使えます。';
   if (a.countOnly && !(a.direct && a.noScan)) return '--count-only は --direct --no-scan と一緒のときだけ使えます。';
+  if (a.param3ShopId && !(a.direct && a.noScan)) return '--param3-shop-id は --direct --no-scan(送信リストだけ作る)と一緒のときだけ使えます。';
   return null;
 }
 
@@ -507,7 +509,8 @@ async function main() {
       + '        --out result.csv [--group-out dir | --single-out dir [--dry-run-stoc] [--with-page] (b2bのみ。--outは省略可)] [--concurrency 5] [--limit N] [--template west|east|auto|b2b] [--subject 1-3] [--max-chars N] [--resume]\n'
       + '        営業管理の送信成功済みの店から: --source stoc-sent --template b2b --single-out dir (--prefecture 兵庫県,大阪府 | --nationwide) [--category-like a,b] [--exclude-category-like 病院] [--min-days-since-sent 14] [--limit N]\n'
       + '        倉庫から直接(営業管理に入れない): --source warehouse --template b2b --single-out dir --direct --prefecture 大阪府,京都府 [--min-days-since-sent-wh 30] [--dry-run] [--limit N]\n'
-      + '        診断なしで送信リストだけ(倉庫から直接。無料掲載の案内など): 上の倉庫から直接に --no-scan を付ける(--direct 必須。専用ページは作らない)');
+      + '        診断なしで送信リストだけ(倉庫から直接。無料掲載の案内など): 上の倉庫から直接に --no-scan を付ける(--direct 必須。専用ページは作らない)\n'
+      + '        お店発見伝用(送信リストだけ作るときだけ): --no-scan に --param3-shop-id を足すと、[param3] に評価・口コミの代わりに店ID(w123)が入る');
     process.exit(2);
   }
   const directErr = a.direct ? directArgsError(a) : null;
@@ -604,7 +607,7 @@ async function main() {
       const WS = require('../src/warehouseSends');
       const dry = !!a.dryRun;
       const res = await require('../src/listOnly').buildListOnlyFiles({
-        rows, outDir: a.singleOut, now: new Date(), dryRun: dry, countOnly: !!a.countOnly, limit: a.limit || 0,
+        rows, outDir: a.singleOut, now: new Date(), dryRun: dry, countOnly: !!a.countOnly, limit: a.limit || 0, param3ShopId: !!a.param3ShopId && !a.countOnly,
         filter: { prefecture: a.prefecture || '', main_category: a.mainCategory || '', exclude_large: !!a.excludeLarge, small_only: !!a.smallOnly, form_found: !!a.formFound, limit: a.limit || 0, min_days_since_sent_wh: directInfo.days },
         preExcluded, matchedByShop: directInfo.matchedByShop, reviewRows: directInfo.reviewRows,
         wh: { fetchShops: (ids) => WS.fetchWarehouseShops(stocPool, ids), createBatch: (o) => WS.createBatch(stocPool, o) },
