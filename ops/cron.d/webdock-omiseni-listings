@@ -1,0 +1,5 @@
+# WEBドック: お店発見伝(omiseni-go.jp)の無料掲載の申込を、倉庫へ毎時35分に取り込んで「送った店からの申込か」を判定する
+# 設置: sudo cp ops/cron.d/webdock-omiseni-listings /etc/cron.d/webdock-omiseni-listings   (先に sql/warehouse_migrate_015.sql を適用し、.env に OMISENI_EXPORT_TOKEN を足しておく)
+# 毎時20分の送信結果の取り込み(webdock-send-results)の後に動かす。--since を省略すると、表の最新の申込の1日前から取る(表が空なら 2026-11-27 から)
+# ログは /var/log/webdock-omiseni-listings.log
+35 * * * * root cd /var/www/webdock && /usr/bin/node cli/import-omiseni-listings.js >> /var/log/webdock-omiseni-listings.log 2>&1
