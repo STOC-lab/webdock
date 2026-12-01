@@ -50,7 +50,7 @@ async function run(rows, over = {}) {
   let error = null, res = null;
   try {
     res = await L.buildListOnlyFiles({
-      rows, outDir: dir, now: NOW, dryRun: !!over.dryRun, limit: over.limit || 0,
+      rows, outDir: dir, now: NOW, dryRun: !!over.dryRun, countOnly: !!over.countOnly, limit: over.limit || 0,
       filter: { prefecture: '大阪府', main_category: '美容', limit: 0 },
       preExcluded: { '倉庫の送信履歴で送信済み(日数以内)': 4 },
       matchedByShop: over.matchedByShop || new Map([['1', 900]]),
@@ -127,6 +127,59 @@ async function run(rows, over = {}) {
     const n = await run([row(1), row(2)], { limit: 5 });
     eq([n.res.items.length, n.res.cutCount], [2, 0], '上限が多ければ区切らない');
   }
+  // ---- 県ごとの件数(byPref)と available: 上限で区切る前の全体 ----
+  {
+    const rows = [row(1, { prefecture: '大阪府' }), row(2, { prefecture: '京都府' }), row(3, { prefecture: '大阪府', captcha: 'あり' }), row(4, { prefecture: '大阪府' }),
+      row(5, { prefecture: '京都府' }), row(6, { prefecture: '奈良県' }), row(7, { prefecture: '' }), row(8, { prefecture: '大阪府', noSales: 'あり' })];
+    const r = await run(rows, { limit: 2, dryRun: true });
+    ok(!r.error, 'byPref: エラーなし');
+    eq([r.res.available, r.res.items.length, r.res.cutCount], [6, 2, 4], 'byPref: 上限2でも available は6(区切る前)・送信対象は2');
+    eq(r.res.byPref, { 大阪府: 2, 京都府: 2, 奈良県: 1, '(県不明)': 1 }, 'byPref: 画像認証・営業お断りを外した県別件数');
+    eq(Object.keys(r.res.byPref), ['大阪府', '京都府', '奈良県', '(県不明)'], 'byPref: 多い順(同数は倉庫の並び順)');
+    eq(Object.values(r.res.byPref).reduce((a, b) => a + b, 0), r.res.available, 'byPref: 合計は available');
+    const js = JSON.parse(r.files['result.json']);
+    eq([js.available, js.byPref, js.count], [6, [['大阪府', 2], ['京都府', 2], ['奈良県', 1], ['(県不明)', 1]], 2], 'result.json: available と byPref');
+    const sm = r.files['まとめ.txt'];
+    ok(sm.includes('都道府県ごとの送れる件数(上限で区切る前)') && sm.includes('・大阪府: 2社') && sm.includes('・奈良県: 1社'), 'まとめ: 県ごとの件数');
+    eq([r.calls.create.length, r.res.batches[0].code], [0, 'DRYRUN'], 'byPref: 試しは倉庫に何も書かない(createBatch を呼ばない)');
+    const n = await run(rows, { limit: 0, dryRun: true });
+    eq([n.res.available, n.res.items.length], [6, 6], 'byPref: 上限なしなら available と送信対象が同じ');
+  }
+  // ---- 県の名前が __proto__ / constructor でも普通に数える ----
+  {
+    const rows = [row(1, { prefecture: '__proto__' }), row(2, { prefecture: 'constructor' }), row(3, { prefecture: '__proto__' }), row(4, { prefecture: 'toString' }), row(5, { prefecture: 'constructor' }), row(6, { prefecture: '__proto__' })];
+    const r = await run(rows, { limit: 2, dryRun: true });
+    const js = JSON.parse(r.files['result.json']);
+    eq(js.byPref, [['__proto__', 3], ['constructor', 2], ['toString', 1]], '特別な県名: 件数');
+    eq(js.byPref.reduce((a, b) => a + b[1], 0), js.available, '特別な県名: 合計は available');
+    eq(Object.entries(r.res.byPref).reduce((a, b) => a + b[1], 0), r.res.available, '特別な県名: 戻り値の合計も available');
+    ok(r.files['まとめ.txt'].includes('・__proto__: 3社'), '特別な県名: まとめ');
+  }
+  // ---- 件数だけ(countOnly): まとめ.txt と result.json だけ。店を引かず・バッチも作らない ----
+  {
+    const rows = [row(1, { prefecture: '大阪府' }), row(2, { prefecture: '京都府' }), row(3, { prefecture: '大阪府', captcha: 'あり' }), row(4, { prefecture: '大阪府' }), row(5, { prefecture: '京都府' })];
+    const r = await run(rows, { limit: 2, dryRun: true, countOnly: true, reviewRows: [{ row: { store_id: '5100', name: '本部系', address: '東京', phone: '03-1' }, free: [{ number: '0120555555', stores: 2 }], freeIds: [105] }] });
+    ok(!r.error, 'countOnly: エラーなし');
+    eq(Object.keys(r.files).sort(), ['result.json', 'まとめ.txt'], 'countOnly: 書くのは result.json とまとめ.txt だけ(送信CSV・要確認CSVなし)');
+    eq([r.calls.fetch.length, r.calls.create.length], [0, 0], 'countOnly: fetchShops も createBatch も呼ばない');
+    const js = JSON.parse(r.files['result.json']);
+    eq([js.countOnly, js.dryRun, js.batches, js.available, js.limit, js.byPref], [true, true, [], 4, 2, [['大阪府', 2], ['京都府', 2]]], 'countOnly: result.json');
+    ok(r.files['まとめ.txt'].includes('件数を数えただけ') && r.files['まとめ.txt'].includes('・大阪府: 2社') && r.files['まとめ.txt'].includes('画像認証あり: 1社'), 'countOnly: まとめ');
+    ok(!/0120555555|example\.jp/.test(r.files['まとめ.txt'] + r.files['result.json']), 'countOnly: 宛先・電話番号を出さない');
+    // 前の send_*.csv が残っていても消す
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'listonly-c-'));
+    fs.writeFileSync(path.join(dir, 'send_DRYRUN.csv'), 'x'); fs.writeFileSync(path.join(dir, '要確認_freedial.csv'), 'x');
+    await L.buildListOnlyFiles({ rows, outDir: dir, now: NOW, dryRun: true, countOnly: true, wh: null });
+    eq(fs.readdirSync(dir).sort(), ['result.json', 'まとめ.txt'], 'countOnly: 古い送信CSVは消す');
+    // CLI の引数検査
+    const c1 = parseArgs(['--source', 'warehouse', '--direct', '--no-scan', '--count-only']);
+    eq([c1.countOnly, c1.dryRun, noScanArgsError(c1)], [true, true, null], '--count-only: --dry-run を含み、検査OK');
+    ok(noScanArgsError(parseArgs(['--source', 'warehouse', '--direct', '--count-only'])), '--count-only だけ(--no-scan なし)は拒否');
+    ok(noScanArgsError(parseArgs(['--no-scan', '--count-only'])), '--count-only に --direct なしは拒否');
+    const a = buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir: '/x/exports', now: new Date(2026, 9, 25, 10, 15, 0), dryRun: true });
+    ok(a.args.includes('--count-only') && a.args.includes('--dry-run'), '管理: 件数確認の引数に --count-only と --dry-run');
+    ok(!buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir: '/x/exports', now: new Date() }).args.includes('--count-only'), '管理: 送信リストだけ作るには --count-only なし');
+  }
   // ---- 要確認_freedial ----
   {
     const r = await run([row(1)], { reviewRows: [{ row: { store_id: '5100', name: '本部系', address: '東京', phone: '03-1' }, free: [{ number: '0120555555', stores: 2 }], freeIds: [105, 106] }] });
@@ -172,10 +225,25 @@ async function run(rows, over = {}) {
     const exportDir = '/x/exports';
     const now = new Date('2026-10-25T01:15:00Z');
     const b = buildListOnlyArgs({ pref: ['大阪府', '京都府'], main_category: '美容、エステ', size: 'exclude_large', limit: '3000', direct_days: '30' }, { exportDir, now });
-    eq(b.args, ['cli/batch-scan.js', '--source', 'warehouse', '--template', 'b2b', '--prefecture', '大阪府,京都府', '--main-category', '美容,エステ', '--form-found', '--exclude-large',
+    eq(b.args.map((x) => x.replace(/(b2b_20261025-101500)-[0-9a-f]{4}$/, '$1')), ['cli/batch-scan.js', '--source', 'warehouse', '--template', 'b2b', '--prefecture', '大阪府,京都府', '--main-category', '美容,エステ', '--form-found', '--exclude-large',
       '--limit', '3000', '--single-out', '/x/exports/b2b_20261025-101500', '--direct', '--no-scan', '--min-days-since-sent-wh', '30'], '管理: 引数');
-    eq([b.singleDir, b.direct, b.listOnly, b.withPage, b.estimateHours], ['b2b_20261025-101500', true, true, false, 1], '管理: 戻り値');
-    eq(buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir, now }).args.slice(-2), ['--min-days-since-sent-wh', '60'], '管理: 既定60日');
+    ok(/^b2b_20261025-101500-[0-9a-f]{4}$/.test(b.singleDir) && b.args.includes(path.join('/x/exports', b.singleDir)), '管理: 出力フォルダ名(同じ秒でも重ならない末尾付き)');
+    eq([b.direct, b.listOnly, b.withPage, b.estimateHours], [true, true, false, 1], '管理: 戻り値');
+    {
+      // 同じ時刻で何度作っても、送信リスト同士・件数確認とも別のフォルダ名になる(フォルダを作らなくても)
+      const names = [];
+      for (let i = 0; i < 20; i++) names.push(buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir, now }).singleDir);
+      names.push(buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir, now, dryRun: true }).singleDir);
+      eq(new Set(names).size, names.length, '管理: 同じ時刻の作業でフォルダ名が重ならない');
+      const c = buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir, now, dryRun: true });
+      ok(/^count_20261025-101500-[0-9a-f]{4}$/.test(c.singleDir) && c.args.includes('--dry-run'), '管理: 件数確認は count_ で始まる');
+      // すでにあるフォルダとも重ならない
+      const ex2 = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-ex-'));
+      const first = buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir: ex2, now }).singleDir;
+      fs.mkdirSync(path.join(ex2, first));
+      for (let i = 0; i < 20; i++) { const n = buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir: ex2, now }).singleDir; if (n === first) fail++; }
+    }
+    eq(buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir, now }).args.slice(-2), ['--min-days-since-sent-wh', '30'], '管理: 既定30日');
     ok(buildListOnlyArgs({ pref: ['大阪府', '兵庫県'] }, { exportDir, now }).error, '管理: 6県は拒否(兵庫)');
     for (const p of ['岡山県', '徳島県', '香川県', '愛媛県', '高知県']) ok(buildListOnlyArgs({ pref: [p] }, { exportDir, now }).error, `管理: ${p}は拒否`);
     ok(buildListOnlyArgs({ pref: ['大阪府'], preset: 'stocsent' }, { exportDir, now }).error, '管理: 送信成功済みの店は拒否');

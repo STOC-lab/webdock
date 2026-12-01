@@ -41,7 +41,11 @@ const IMPORT_PATTERN = 'gmp_*.csv';
 const GMP_CSV = /^gmp_.+\.csv$/i;
 const EXPORT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.csv$/;
 // 「診断して文面も作る」のグループ別出力: <exportDir>/b2b_<YYYYMMDD-HHmmss>/ の中の決まった名前のファイルだけ扱う
-const GROUP_DIR = /^b2b_\d{8}-\d{6}$/;
+// 送信リストだけ作る(b2b_)・送れる件数を数える(count_)は、同じ秒でも重ならないよう末尾に -xxxx(16進4桁)が付く
+const GROUP_DIR = /^(?:b2b|count)_\d{8}-\d{6}(?:-[0-9a-f]{4})?$/;
+// 件数を数えるフォルダ(count_)で渡してよいのは集計の2つだけ(宛先を含む送信用CSVなどは、もし残っていても渡さない)
+const COUNT_DIR = /^count_/;
+const COUNT_FILE = /^(?:まとめ\.txt|result\.json)$/;
 const GROUP_FILE = /^(?:group_[a-z_]+_(?:\d+件(?:_確認用)?\.csv|本文\.txt|本文_短縮\.txt|件名\.txt)|まとめ\.txt)$/;
 // 単一本文方式のフォルダ内: send_<STOCバッチコード>.csv / 確認用.csv / 本文.txt / まとめ.txt / result.json (バッチコードは sender_YYYYmmdd_HHMMSS_xxxx か DRYRUN, DRYRUN-2…)
 // sender_… は営業管理経由、whd_… は倉庫から直接(src/warehouseSends.js)。要確認_freedial.csv は直接送信のフリーダイヤルのみ一致の店
@@ -63,6 +67,14 @@ function fmtAt(ms) {
   if (!ms) return '';
   const d = new Date(ms);
   return `${d.getMonth() + 1}月${d.getDate()}日 ${d.getHours()}時${pad(d.getMinutes())}分`;
+}
+/** 出力フォルダ名: <prefix>_<日時>-<16進4桁>。同じ秒の別の作業・すでにあるフォルダと重ならない(重なったら引き直す) */
+const issuedDirNames = new Set(); // この画面のプロセスで渡した名前(フォルダを作る前でも重ならないように)
+function uniqueDirName(prefix, now, exportDir) {
+  for (let i = 0; ; i++) {
+    const name = `${prefix}_${stamp(now)}-${require('crypto').randomBytes(2).toString('hex')}`;
+    if (!issuedDirNames.has(name) && !fs.existsSync(path.join(exportDir, name))) { issuedDirNames.add(name); return name; }
+  }
 }
 function stamp(d, sep = '-') { return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${sep}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`; }
 function fmtTime(ms) {
@@ -215,7 +227,7 @@ function buildPromoteArgs(body, { mode, exportDir, now }) {
  * 「診断して文面も作る」: 取り出し画面(工場・建設用)の絞り込みを batch-scan.js(--source warehouse --template b2b)に渡す引数にする。
  * 結果は b2b_scan_<日時>.csv(UTF-8・BOM付き)。倉庫には「出力済み」の印を付けない。
  * 送り方(body.send_mode): 営業管理経由(既定) / direct=倉庫から直接(営業管理に入れない・専用ページ付き。兵庫・岡山・徳島・香川・愛媛・高知は選べない。
- *   body.direct_days = 倉庫の送信履歴で外す日数、既定60)。
+ *   body.direct_days = 倉庫の送信履歴で外す日数、既定30)。
  */
 function buildB2bScanArgs(body, { exportDir, now }) {
   const prefs = toList(body.pref).filter((p, i, a) => a.indexOf(p) === i);
@@ -258,9 +270,9 @@ function buildB2bScanArgs(body, { exportDir, now }) {
 /**
  * 「送信リストだけ作る(診断なし・倉庫から直接)」: 工場・建設用の絞り込みを batch-scan.js(--direct --no-scan)に渡す引数にする。
  * 診断も専用ページも作らず、送信用CSVだけを作る(送ったことは倉庫の送信履歴に記録)。フォームが見つかった店だけが対象(--form-found は常に付く)。
- * 兵庫・岡山・徳島・香川・愛媛・高知は選べない。body.direct_days = 倉庫の送信履歴で外す日数、既定60。
+ * 兵庫・岡山・徳島・香川・愛媛・高知は選べない。body.direct_days = 倉庫の送信履歴で外す日数、既定30。
  */
-function buildListOnlyArgs(body, { exportDir, now }) {
+function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
   if (body.preset === 'stocsent') return { error: '「送信リストだけ作る」は工場・建設用だけです(送信成功済みの店では使えません)。' };
   const prefs = toList(body.pref).filter((p, i, a) => a.indexOf(p) === i);
   if (!prefs.length) return { error: '都道府県を1つ以上選んでください。' };
@@ -286,9 +298,10 @@ function buildListOnlyArgs(body, { exportDir, now }) {
   const args = ['cli/batch-scan.js', '--source', 'warehouse', '--template', 'b2b', '--prefecture', prefs.join(','), '--main-category', cats.join(','), '--form-found'];
   if (size === 'exclude_large') args.push('--exclude-large');
   else if (size === 'small_only') args.push('--small-only');
-  const singleDir = `b2b_${stamp(now)}`;
+  const singleDir = uniqueDirName(dryRun ? 'count' : 'b2b', now, exportDir);
   args.push('--limit', String(limit), '--single-out', path.join(exportDir, singleDir), '--direct', '--no-scan', '--min-days-since-sent-wh', String(days));
-  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days };
+  if (dryRun) args.push('--dry-run', '--count-only'); // 数えるだけ: 倉庫の送信履歴に何も書かず、送信用CSVも作らない
+  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}) };
 }
 
 /**
@@ -659,7 +672,7 @@ function registerAdminWarehouse(app, deps = {}) {
     const dir = path.join(exportDir, dirName);
     try {
       if (path.dirname(dir) !== exportDir || !fs.lstatSync(dir).isDirectory()) return null;
-      return { dir, names: fs.readdirSync(dir).filter((n) => (GROUP_FILE.test(n) || SINGLE_FILE.test(n)) && fs.lstatSync(path.join(dir, n)).isFile()) };
+      return { dir, names: fs.readdirSync(dir).filter((n) => (GROUP_FILE.test(n) || SINGLE_FILE.test(n)) && (!COUNT_DIR.test(dirName) || COUNT_FILE.test(n)) && fs.lstatSync(path.join(dir, n)).isFile()) };
     } catch { return null; }
   }
   const readText = (dir, name) => {
@@ -710,6 +723,8 @@ function registerAdminWarehouse(app, deps = {}) {
     return {
       dirName, dryRun: !!r.dryRun, withPage: !!r.withPage, direct: !!r.direct, listOnly: !!r.listOnly, count: Number(r.count) || 0, batches,
       freedial: link('要確認_freedial.csv'), reviewCount: Number(r.reviewCount) || 0,
+      limit: Number(r.limit) || 0, available: Number(r.available) || 0,
+      byPref: Array.isArray(r.byPref) ? r.byPref.filter((x) => Array.isArray(x) && x.length === 2).map(([pref, n]) => ({ pref: String(pref), n: Number(n) || 0 })) : [], // [[県, 件数], ...]
       body: g.names.includes('本文.txt') ? { ...link('本文.txt'), text: readText(g.dir, '本文.txt') } : null,
       check: link('確認用.csv'),
       summary: g.names.includes('まとめ.txt') ? { ...link('まとめ.txt'), text: readText(g.dir, 'まとめ.txt') } : null,
@@ -892,6 +907,16 @@ function registerAdminWarehouse(app, deps = {}) {
       if (!lr.ok) return exportPage(req, res, { error: lr.message, runningId: lr.runningId, form: req.body }, 409);
       return res.redirect(303, `${BASE}/jobs/${lr.id}`);
     }
+    if (req.body.action === 'listcount') {
+      const cb = buildListOnlyArgs(req.body, { exportDir, now: now(), dryRun: true });
+      if (cb.error) return exportPage(req, res, { error: cb.error, form: req.body }, 400);
+      const cr = jobs.start({
+        title: '送れる件数を数える(記録しない)',
+        args: cb.args, meta: { singleDir: cb.singleDir, withPage: false, direct: true, listOnly: true, dryRun: true, countOnly: true },
+      });
+      if (!cr.ok) return exportPage(req, res, { error: cr.message, runningId: cr.runningId, form: req.body }, 409);
+      return res.redirect(303, `${BASE}/jobs/${cr.id}`);
+    }
     if (req.body.action === 'scan') {
       // 「送信成功済みの店」は営業管理の店が対象なので、倉庫から直接は選べない
       if (req.body.preset === 'stocsent' && req.body.send_mode === 'direct') {
@@ -1066,6 +1091,7 @@ function registerAdminWarehouse(app, deps = {}) {
     const { dir: dirName, file: name } = req.params;
     const nf = () => res.status(404).type('text/plain').send('Not Found');
     if (!GROUP_DIR.test(dirName) || !(GROUP_FILE.test(name) || SINGLE_FILE.test(name))) return nf();
+    if (COUNT_DIR.test(dirName) && !COUNT_FILE.test(name)) return nf(); // 件数確認のフォルダは集計ファイルしか渡さない
     const dir = path.join(exportDir, dirName);
     const full = path.join(dir, name);
     if (path.dirname(dir) !== exportDir || path.dirname(full) !== dir) return nf();

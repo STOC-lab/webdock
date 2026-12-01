@@ -7,7 +7,7 @@
  * 倉庫から直接: node cli/batch-scan.js --source warehouse --prefecture 兵庫県 --main-category 製造,建設 [--exclude-large|--small-only]
  *              [--form-found] --template b2b --out result.csv   (WH_DB_* が必要)
  * 営業管理の送信成功済みの店から(業種不問): node cli/batch-scan.js --source stoc-sent --template b2b --single-out dir (--prefecture 兵庫県,大阪府 | --nationwide) [--category-like a,b] [--exclude-category-like 病院] [--min-days-since-sent 14] [--limit N]
- * 倉庫から直接送る(営業管理に入れない): node cli/batch-scan.js --source warehouse --template b2b --single-out dir --direct --prefecture 大阪府,京都府 [--min-days-since-sent-wh 60] [--dry-run] [--limit N]
+ * 倉庫から直接送る(営業管理に入れない): node cli/batch-scan.js --source warehouse --template b2b --single-out dir --direct --prefecture 大阪府,京都府 [--min-days-since-sent-wh 30] [--dry-run] [--limit N]
  *   専用ページ付き(--with-page を含む)。バッチは倉庫の送信履歴(stoc_master.webdock_sends)に記録し、営業管理(stoc_sales)へは書かない(読むだけ)。
  *   兵庫・岡山・徳島・香川・愛媛・高知は対象外(営業管理経由に限る)。--dry-run は倉庫にも何も書かない試し(sql/warehouse_migrate_010.sql が必要)。
  * B2B(建設・製造向け): --template b2b [--subject 1|2|3] [--max-chars N]
@@ -462,6 +462,7 @@ function parseArgs(argv) {
     else if (k === '--no-scan') a.noScan = true;
     else if (k === '--min-days-since-sent-wh') a.minDaysSinceSentWh = parseInt(argv[++i], 10);
     else if (k === '--dry-run') a.dryRun = true;
+    else if (k === '--count-only') { a.countOnly = true; a.dryRun = true; } // 件数だけ数える(送信用CSVも作らず、倉庫にも書かない)
   }
   if (a.direct && !a.noScan) a.withPage = true; // 倉庫から直接は専用ページ付きだけ(--no-scan の送信リストだけは診断も専用ページもなし)
   return a;
@@ -478,7 +479,9 @@ function directArgsError(a) {
 
 /** --no-scan(診断なし・送信リストだけ)は --direct と一緒のときだけ。問題があればメッセージ、なければ null */
 function noScanArgsError(a) {
-  return a.noScan && !a.direct ? '--no-scan は --direct と一緒のときだけ使えます。' : null;
+  if (a.noScan && !a.direct) return '--no-scan は --direct と一緒のときだけ使えます。';
+  if (a.countOnly && !(a.direct && a.noScan)) return '--count-only は --direct --no-scan と一緒のときだけ使えます。';
+  return null;
 }
 
 async function main() {
@@ -503,7 +506,7 @@ async function main() {
     console.error('使い方: node cli/batch-scan.js (--in list.tsv | --source warehouse --prefecture 兵庫県 [--main-category 製造,建設] [--exclude-large|--small-only] [--form-found])\n'
       + '        --out result.csv [--group-out dir | --single-out dir [--dry-run-stoc] [--with-page] (b2bのみ。--outは省略可)] [--concurrency 5] [--limit N] [--template west|east|auto|b2b] [--subject 1-3] [--max-chars N] [--resume]\n'
       + '        営業管理の送信成功済みの店から: --source stoc-sent --template b2b --single-out dir (--prefecture 兵庫県,大阪府 | --nationwide) [--category-like a,b] [--exclude-category-like 病院] [--min-days-since-sent 14] [--limit N]\n'
-      + '        倉庫から直接(営業管理に入れない): --source warehouse --template b2b --single-out dir --direct --prefecture 大阪府,京都府 [--min-days-since-sent-wh 60] [--dry-run] [--limit N]\n'
+      + '        倉庫から直接(営業管理に入れない): --source warehouse --template b2b --single-out dir --direct --prefecture 大阪府,京都府 [--min-days-since-sent-wh 30] [--dry-run] [--limit N]\n'
       + '        診断なしで送信リストだけ(倉庫から直接。無料掲載の案内など): 上の倉庫から直接に --no-scan を付ける(--direct 必須。専用ページは作らない)');
     process.exit(2);
   }
@@ -583,7 +586,7 @@ async function main() {
       if (stocPool) {
         ctx.resendSet = await EX.loadResendSet(stocPool, require('../src/stocBatch').stocDbName());
         ctx.optOutSet = await require('../src/pages').loadOptOutSet(stocPool); // 専用ページで「今後の案内は不要」と申し出た店
-        // 営業管理経由でも、倉庫から直接送った店(N日以内。既定60日)と、倉庫の専用ページで配信停止した店を外す(二重送信の防止)。
+        // 営業管理経由でも、倉庫から直接送った店(N日以内。既定30日)と、倉庫の専用ページで配信停止した店を外す(二重送信の防止)。
         // 倉庫の店ID(shop_id)から shops.stoc_store_id に引き直した営業管理の店IDで外す。移行010が未適用(表がない)なら警告してスキップ
         const WS = require('../src/warehouseSends');
         ctx.whResendStocSet = await WS.loadWarehouseResendStocSet(stocPool, a.minDaysSinceSentWh === undefined ? WS.DEFAULT_MIN_DAYS_WH : a.minDaysSinceSentWh);
@@ -601,7 +604,7 @@ async function main() {
       const WS = require('../src/warehouseSends');
       const dry = !!a.dryRun;
       const res = await require('../src/listOnly').buildListOnlyFiles({
-        rows, outDir: a.singleOut, now: new Date(), dryRun: dry, limit: a.limit || 0,
+        rows, outDir: a.singleOut, now: new Date(), dryRun: dry, countOnly: !!a.countOnly, limit: a.limit || 0,
         filter: { prefecture: a.prefecture || '', main_category: a.mainCategory || '', exclude_large: !!a.excludeLarge, small_only: !!a.smallOnly, form_found: !!a.formFound, limit: a.limit || 0, min_days_since_sent_wh: directInfo.days },
         preExcluded, matchedByShop: directInfo.matchedByShop, reviewRows: directInfo.reviewRows,
         wh: { fetchShops: (ids) => WS.fetchWarehouseShops(stocPool, ids), createBatch: (o) => WS.createBatch(stocPool, o) },

@@ -7,7 +7,7 @@ PR-1（src/stocMatch.js・golden テスト・sql/warehouse_migrate_010.sql）は
 
 1. 今回作るのは PR-2 と PR-3 だけ。PR-4（送信結果CSVの取り込み）・PR-5（申込で営業管理へ自動登録）・PR-6（閲覧した店の一覧と登録ボタン）は後日。
 2. 倉庫から直接送る場合、**兵庫県・岡山県・徳島県・香川県・愛媛県・高知県は対象外**（営業管理経由に限定）。管理画面で選べないようにし、CLI でもこの6県が含まれていたら診断前にエラーで止める。
-3. 倉庫の送信履歴で外す日数の既定は **60日**。
+3. 倉庫の送信履歴で外す日数の既定は **30日**。この30日は「倉庫から直接」だけでなく、営業管理経由で「倉庫から直接送った店」を外すときにも同じ既定で効く(意図どおり。代表者の決定 2026-11-29)。
 4. **営業管理（stoc_sales）には書き込まない**。stores への INSERT もしない（PR-5 は後日、営業管理側のAPI方式で設計し直す）。直接送信のとき STOC へは読み取り（SELECT）だけ。
 5. フリーダイヤル・ナビダイヤル（0120/0800/0570）だけで一致した店は「要確認」とし、**直接送信では送らない**。一覧は 要確認_freedial.csv に出す。
 6. 営業管理経由の出力は **1文字も変えない**（npm run test:golden が全件通ること）。
@@ -52,7 +52,7 @@ PR-1（src/stocMatch.js・golden テスト・sql/warehouse_migrate_010.sql）は
   - バッチコードは `whd_YYYYMMDD_HHmmss_xxxx`（STOCの sender_ と混ざらない）。
   - まとめ.txt・result.json の文言は「営業管理には登録していません。送信結果の取り込みは今後の機能で対応します」とする。
 - cli/batch-scan.js:
-  - 新しい引数: `--direct`（`--source warehouse --single-out` と一緒の場合だけ有効。`--with-page` を含む）、`--min-days-since-sent-wh N`（既定60）。
+  - 新しい引数: `--direct`（`--source warehouse --single-out` と一緒の場合だけ有効。`--with-page` を含む）、`--min-days-since-sent-wh N`（既定30）。
   - 直接送信のとき、STOC には読み取りの確認だけ（checkStocAccess を読み取り専用で。sales_logs / store_flags / inquiry_export_* の SELECT）。倉庫側は webdock_sends・webdock_send_batches・webdock_pages への書き込みを確認する。
   - `--dry-run`（倉庫に何も書かない試し）も作る。
 
@@ -61,7 +61,7 @@ PR-1（src/stocMatch.js・golden テスト・sql/warehouse_migrate_010.sql）は
 - 「診断して文面も作る」（工場・建設用の preset）に「送り方」の選択を足す。
   - 営業管理経由（今までどおり。既定）
   - 倉庫から直接（営業管理に入れない・専用ページ付き）
-- 「倉庫から直接」を選んだときだけ「倉庫の送信履歴で○日以内に送った店は外す」（既定60）を出す。専用ページは常に付ける。
+- 「倉庫から直接」を選んだときだけ「倉庫の送信履歴で○日以内に送った店は外す」（既定30）を出す。専用ページは常に付ける。
 - 「倉庫から直接」では方針2の6県を選べないようにする（チェックボックスを無効化し、サーバー側でも拒否）。
 - 「送信成功済みの店（stocsent）」は「直接」を選べない。buildStocSentScanArgs は変えない。
 - buildB2bScanArgs に direct と days を足し、`--direct` 付きの引数を作る。job の meta に direct: true を入れる。

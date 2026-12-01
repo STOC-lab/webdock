@@ -46,7 +46,7 @@
       <label class="adm-radio"><input type="radio" name="send_mode" value="stoc" <%= sendMode === 'stoc' ? 'checked' : '' %>> 営業管理経由(今までどおり・既定)<span class="adm-help">営業管理にバッチを登録し、送信結果は営業管理へ戻ります。</span></label>
       <label class="adm-radio"><input type="radio" name="send_mode" value="direct" <%= sendMode === 'direct' ? 'checked' : '' %>> 倉庫から直接(営業管理に入れない・専用ページ付き)<span class="adm-help">送ったことは倉庫の送信履歴だけに残します。<%= directNg.join('・') %> は選べません(営業管理経由だけ)。営業管理の店と一致した店でクレーム・失注・契約・送信済み・配信停止のものと、フリーダイヤルだけで一致した店(要確認)は送りません。送信結果の取り込みは今後の機能です。</span></label>
       <div id="directbox" class="adm-sub">
-        <label>倉庫の送信履歴で <input class="adm-input adm-short" type="number" name="direct_days" min="0" max="3650" value="<%= f.direct_days !== undefined && f.direct_days !== '' ? f.direct_days : 60 %>"> 日以内に送った店は外す(既定60日)</label>
+        <label>倉庫の送信履歴で <input class="adm-input adm-short" type="number" name="direct_days" min="0" max="3650" value="<%= f.direct_days !== undefined && f.direct_days !== '' ? f.direct_days : 30 %>"> 日以内に送った店は外す(既定30日)</label>
       </div>
       <label class="adm-check" id="withpagebox"><input type="checkbox" name="with_page" value="1" <%= hasForm ? (f.with_page ? 'checked' : '') : 'checked' %>> 御社専用ページのURLを入れる(既定はON。外すこともできます。「倉庫から直接」では常に入ります)</label>
       <p class="adm-help">「診断して文面も作る」のとき、会社ごとの専用ページ(/r/…)を作り、送信用CSVの4列目にそのURLを入れます(本文もページ版に変わります)。ページの閲覧と「簡易レポート希望」のボタンは、営業管理の見込み客に届きます。事前に <code>sql/warehouse_migrate_006.sql</code> の適用とDB権限(GRANT)が必要です(足りなければ診断を始める前に中止して、必要なGRANTを表示します)。</p>
@@ -68,7 +68,9 @@
       <button class="adm-btn" type="submit" name="action" value="make" id="makebtn">CSVを作る</button>
       <button class="adm-btn adm-btn2" type="submit" name="action" value="scan" id="scanbtn">診断して文面も作る</button>
       <button class="adm-btn adm-btn2" type="submit" name="action" value="listonly" id="listonlybtn">送信リストだけ作る(診断なし・倉庫から直接)</button>
+      <button class="adm-btn adm-btn2" type="submit" name="action" value="listcount" id="listcountbtn">送れる件数を数える(記録しない)</button>
     </div>
+    <p class="adm-help" id="listcounthelp">送信リストだけ作ると同じ条件で、送れる件数を県ごとに数えます。送信履歴には記録せず、CSVも使いません。</p>
     <p class="adm-help" id="listonlyhelp">「送信リストだけ作る」は工場・建設用だけです。無料掲載の案内など、文面を送信ツール側で決める送信用です。診断・専用ページはなく、倉庫のフォームが見つかった店から送信用CSVだけを作り、送ったことは倉庫の送信履歴に記録します(営業管理には登録しません。結果は毎時自動で取り込まれます)。<%= directNg.join('・') %> は選べません。使う欄: 県・主業種キーワード・規模・上限件数・「倉庫の送信履歴で外す日数」。</p>
     <p class="adm-help" id="scanhelp">「診断して文面も作る」は工場・建設用と、送信成功済みの店だけです。各サイトを診断し、問い合わせ用の文面(件名・本文)つきのCSV(UTF-8)を作ります。出力済みの印は付きません。1サイト1〜3秒ほどかかり、2,000サイトでおよそ1時間前後です(この間、他の作業は始められません)。</p>
     <div class="adm-warn">「CSVを作る」を押すと、出した店には「出力済み」の印が付き、次回からは出ません。作ったCSVは必ずダウンロードしてから画面を離れてください(下の一覧からあとでもダウンロードできます)。</div>
@@ -136,6 +138,8 @@
     document.getElementById('scanhelp').style.display = b || st ? '' : 'none';
     document.getElementById('listonlybtn').style.display = b ? '' : 'none';
     document.getElementById('listonlyhelp').style.display = b ? '' : 'none';
+    document.getElementById('listcountbtn').style.display = b ? '' : 'none';
+    document.getElementById('listcounthelp').style.display = b ? '' : 'none';
     document.getElementById('makebtn').style.display = st ? 'none' : '';
     document.querySelector('button[value=report]').style.display = st ? 'none' : '';
     // 送り方「倉庫から直接」(工場・建設用だけ): 対象外の県を選べなくし、日数の欄を出し、専用ページは常に付ける
@@ -165,6 +169,10 @@
   document.getElementById('selnone').onclick = function () { all(false); };
   document.getElementById('scanbtn').addEventListener('click', function (e) {
     if (!confirm('選んだ条件の店をすべて診断します。時間がかかります(2,000サイトで1時間前後)。始めますか?')) e.preventDefault();
+  });
+  document.getElementById('listcountbtn').addEventListener('click', function (e) {
+    var ng = Array.prototype.some.call(form.querySelectorAll('input[name=pref]:checked'), function (c) { return DIRECT_NG.indexOf(c.value) >= 0; });
+    if (ng) { alert('兵庫・岡山・徳島・香川・愛媛・高知は選べません。県の選択を外してください。'); e.preventDefault(); }
   });
   document.getElementById('listonlybtn').addEventListener('click', function (e) {
     var ng = Array.prototype.some.call(form.querySelectorAll('input[name=pref]:checked'), function (c) { return DIRECT_NG.indexOf(c.value) >= 0; });

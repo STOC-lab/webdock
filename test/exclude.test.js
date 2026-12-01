@@ -189,7 +189,7 @@ const ok = (c, msg) => eq(!!c, true, msg);
     const q = pool.log[0];
     ok(q.sql.includes('FROM stoc_master.webdock_sends') && q.sql.includes("send_status IN ('pending','success')") && !/failed|skipped/.test(q.sql), '送信履歴: pending と success だけ数える(送信結果の取り込み前は pending も送信済み)');
     ok(q.sql.includes('created_at >= NOW() - INTERVAL ? DAY') && JSON.stringify(q.params) === '[60]', '送信履歴: N日の境目は created_at >= NOW() - INTERVAL N DAY');
-    eq(WS.DEFAULT_MIN_DAYS_WH, 60, '送信履歴で外す日数の既定は60日');
+    eq(WS.DEFAULT_MIN_DAYS_WH, 30, '送信履歴で外す日数の既定は30日');
     eq(WS.COUNTED_SEND_STATUS, ['pending', 'success'], '数える状態');
     let msg = null;
     for (const bad of [-1, 3651, 1.5, NaN, '60']) { try { await WS.loadWarehouseResendShopSet(pool, bad); } catch (e) { msg = e.message; } ok(msg, `日数 ${bad} は不正`); msg = null; }
