@@ -50,7 +50,7 @@ async function run(rows, over = {}) {
   let error = null, res = null;
   try {
     res = await L.buildListOnlyFiles({
-      rows, outDir: dir, now: NOW, dryRun: !!over.dryRun, countOnly: !!over.countOnly, limit: over.limit || 0,
+      rows, outDir: dir, now: NOW, dryRun: !!over.dryRun, countOnly: !!over.countOnly, limit: over.limit || 0, param3ShopId: !!over.param3ShopId,
       filter: { prefecture: '大阪府', main_category: '美容', limit: 0 },
       preExcluded: { '倉庫の送信履歴で送信済み(日数以内)': 4 },
       matchedByShop: over.matchedByShop || new Map([['1', 900]]),
@@ -220,6 +220,54 @@ async function run(rows, over = {}) {
   }
   Math.random = REAL_RANDOM;
 
+  // ---- お店発見伝用: [param3] に w<店ID> ----
+  {
+    const csvOf = (r) => parseCsv(r.files[Object.keys(r.files).find((n) => /^send_.+\.csv$/.test(n))]);
+    const rows = [row(1), row(123), row(99999999999999)]; // 3つ目は14桁(w + 1〜12桁の形に合わない)
+    const off = await run(rows);
+    const on = await run(rows, { param3ShopId: true });
+    ok(!off.error && !on.error, 'param3: エラーなし');
+    const to = csvOf(off), tn = csvOf(on);
+    eq(to.map((x) => x[5]), ['評価・口コミ', S.ratingInfo(shop(1)), S.ratingInfo(shop(123)), S.ratingInfo(shop(99999999999999))], 'param3 なし: 6列目は評価・口コミのまま');
+    eq(tn.map((x) => x[5]), ['評価・口コミ', 'w1', 'w123', ''], 'param3 あり: 6列目は w<店ID>(12桁を超える店IDは空欄)');
+    eq(tn.map((x) => x.filter((_, i) => i !== 5 && i !== 6)), to.map((x) => x.filter((_, i) => i !== 5 && i !== 6)), 'param3 あり: 6列目(とバッチコード)以外は同じ');
+    // オプション無しの出力は今までと完全に同じ(まとめ・result.json に [param3] の行もキーも出ない)
+    ok(!off.files['まとめ.txt'].includes('param3') && !off.files['まとめ.txt'].includes('店ID(お店発見伝用)') && !('param3ShopId' in JSON.parse(off.files['result.json'])), 'param3 なし: まとめ・result.json に出さない');
+    const sm = on.files['まとめ.txt'];
+    ok(sm.includes('[param3] = 店ID(お店発見伝用)') && sm.includes('&id=[param3]') && sm.includes('空欄にした店: 1社'), 'param3 あり: まとめに行と空欄の件数');
+    const js = JSON.parse(on.files['result.json']);
+    eq([js.param3ShopId, js.param3Label, js.param3Blank], [true, '[param3] = 店ID(お店発見伝用)', 1], 'param3 あり: result.json');
+    const n0 = await run([row(1), row(2)], { param3ShopId: true });
+    ok(n0.files['まとめ.txt'].includes('空欄にした店: 0社'), 'param3: 普通は空欄0社');
+    // 倉庫の送信履歴への記録は変わらない
+    eq(on.calls.create[0].items.map((i) => i.shopId), off.calls.create[0].items.map((i) => i.shopId), 'param3: 送信履歴に記録する店は同じ');
+    // 件数だけ数えるときは付いていても何も変わらない
+    const c0 = await run(rows, { dryRun: true, countOnly: true });
+    const c1 = await run(rows, { dryRun: true, countOnly: true, param3ShopId: true });
+    eq([c1.files['まとめ.txt'], c1.files['result.json']], [c0.files['まとめ.txt'], c0.files['result.json']], 'param3: 件数だけのときは出力が変わらない');
+    // shopIdParam3
+    eq([L.shopIdParam3(5), L.shopIdParam3('0012'), L.shopIdParam3(''), L.shopIdParam3(null), L.shopIdParam3('abc'), L.shopIdParam3('12a'), L.shopIdParam3(0), L.shopIdParam3(123456789012), L.shopIdParam3(1234567890123)],
+      ['w5', 'w12', '', '', '', '', '', 'w123456789012', ''], 'shopIdParam3: 数字だけ・12桁まで');
+    ok(/^w(\d{1,12})$/.test(L.shopIdParam3(123)), 'shopIdParam3: 取り込み側の形 /^w(\\d{1,12})$/ に合う');
+    // CLI の引数
+    const p1 = parseArgs(['--source', 'warehouse', '--direct', '--no-scan', '--param3-shop-id']);
+    eq([p1.param3ShopId, noScanArgsError(p1)], [true, null], 'CLI: --direct --no-scan --param3-shop-id は通る');
+    const p2 = parseArgs(['--source', 'warehouse', '--direct', '--no-scan', '--count-only', '--param3-shop-id']);
+    eq(noScanArgsError(p2), null, 'CLI: --count-only に付けてもエラーにしない');
+    ok(noScanArgsError(parseArgs(['--source', 'warehouse', '--direct', '--param3-shop-id'])), 'CLI: --no-scan なし(診断あり)はエラー');
+    ok(noScanArgsError(parseArgs(['--source', 'warehouse', '--param3-shop-id'])), 'CLI: --direct なしはエラー');
+    ok(noScanArgsError(parseArgs(['--param3-shop-id'])), 'CLI: 単独はエラー');
+    eq(noScanArgsError(parseArgs(['--source', 'warehouse', '--direct', '--no-scan'])), null, 'CLI: 付けなければ今までどおり');
+    // 管理画面の引数
+    const exportDir = '/x/exports';
+    const ba = buildListOnlyArgs({ pref: ['大阪府'], param_shop_id: '1' }, { exportDir, now: NOW });
+    ok(ba.args.includes('--param3-shop-id') && ba.param3ShopId === true, '管理: チェックで --param3-shop-id');
+    const bn = buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir, now: NOW });
+    ok(!bn.args.includes('--param3-shop-id') && !('param3ShopId' in bn), '管理: チェックなしなら付かない');
+    const bc = buildListOnlyArgs({ pref: ['大阪府'], param_shop_id: '1' }, { exportDir, now: NOW, dryRun: true });
+    ok(!bc.args.includes('--param3-shop-id'), '管理: 件数を数えるときは付けない');
+    eq(parseArgs(ba.args.slice(1)).param3ShopId, true, '管理: 作った引数を CLI が読める');
+  }
   // ---- 管理画面の引数 ----
   {
     const exportDir = '/x/exports';

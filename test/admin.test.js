@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const express = require('express');
-const { registerAdminWarehouse, buildPromoteArgs, buildB2bScanArgs, sanitizeFileName, extractZip, clientIp } = require('../src/adminWarehouse');
+const { registerAdminWarehouse, buildPromoteArgs, buildB2bScanArgs, buildListOnlyArgs, sanitizeFileName, extractZip, clientIp } = require('../src/adminWarehouse');
 const { createJobRunner } = require('../src/adminJobs');
 
 let pass = 0, fail = 0;
@@ -32,12 +32,13 @@ function fakeJobs() {
       started.push(spec);
       return { ok: true, id: started.length };
     },
-    get: (id) => (Number(id) <= started.length ? { id: Number(id), title: started[id - 1].title, status: 'success', startedAt: Date.now(), endedAt: Date.now(), exitCode: 0, meta: started[id - 1].meta || {}, log: ['ok'], lineCount: 1 } : null),
+    get: (id) => (Number(id) <= started.length ? { id: Number(id), title: started[id - 1].title, status: 'success', startedAt: Date.now(), endedAt: Date.now(), exitCode: 0, meta: started[id - 1].meta || {}, form: started[id - 1].form || null, log: ['ok'], lineCount: 1 } : null),
     list: () => [],
     running: () => null,
   };
 }
 
+let bootSeq = 0;
 async function boot(opts = {}) {
   const app = express();
   const jobs = fakeJobs();
@@ -45,7 +46,7 @@ async function boot(opts = {}) {
   const exportDir = fs.mkdtempSync(path.join(tmp, 'ex-'));
   let statsCalls = 0;
   const r = registerAdminWarehouse(app, {
-    password: PASS, allowIps: '203.0.113.10', secret: 'test-secret', jobs, uploadDir, exportDir,
+    password: PASS, allowIps: '203.0.113.10', secret: 'test-secret', jobs, uploadDir, exportDir, lastFormFile: path.join(tmp, 'lastform-' + (++bootSeq) + '.json'),
     statsStore: null, nightStore: { schedule: async () => ({ start: 22, end: 6, enabled: true, from: null, tableReady: true }), save: async () => {}, stats: async () => ({ since: '2026-01-01 22:00:00', totals: {}, rows: [], reasons: [] }) }, queryStats: async () => { statsCalls++; return { total: 3, rows: [{ prefecture: '兵庫県', total: 3, web: 2, linked: 1, form: 1, sizeChecked: 0, small: 0, large: 0 }], sizeAvailable: true }; },
     ...opts,
   });
@@ -146,6 +147,30 @@ function multipart(fields, files) {
     }
     for (const bad of ['-1', '3651', '1.5', 'abc', '30;x']) ok(buildB2bScanArgs({ pref: ['大阪府'], send_mode: 'direct', direct_days: bad }, { exportDir, now: NOW }).error, `直接: 日数 ${bad} は不正`);
     eq(buildB2bScanArgs({ pref: ['大阪府'], send_mode: 'stoc', direct_days: 'abc' }, { exportDir, now: NOW }).args, buildB2bScanArgs({ pref: ['大阪府'] }, { exportDir, now: NOW }).args, '営業管理経由では日数を見ない・引数は今までどおり');
+  }
+
+  // 業種グループ: グループ選択 + 追加キーワードが --main-category に入る。何も選ばず空なら今までの既定と同じ
+  {
+    const DEF = '製造,加工,建設,工事,工務店,板金,鉄工,製作所,塗装,設備,機械,金属,工場,整備';
+    const mc = (a) => a[a.indexOf('--main-category') + 1];
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'], industry_group: ['beauty'], main_category: '' }, { exportDir, now: NOW }).args), '美容院,美容室,ヘアサロン,理容,床屋,ネイル,まつげ,アイラッシュ', '診断: グループだけ');
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'], industry_group: 'beauty', main_category: 'ネイル、歯科' }, { exportDir, now: NOW }).args), '美容院,美容室,ヘアサロン,理容,床屋,ネイル,まつげ,アイラッシュ,歯科', '診断: 文字列1つのグループ+追加・重複なし');
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'] }, { exportDir, now: NOW }).args), DEF, '診断: 何も選ばず空=今までの既定');
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'], industry_group: ['factory'], main_category: '' }, { exportDir, now: NOW }).args), DEF, '診断: factoryだけ=今までの既定と同じ');
+    eq(mc(buildB2bScanArgs({ pref: ['大阪府'], industry_group: ['zzz'] }, { exportDir, now: NOW }).args), DEF, '診断: 未知のグループだけ=既定');
+    eq(mc(buildListOnlyArgs({ pref: ['大阪府'], industry_group: ['food'] }, { exportDir, now: NOW }).args).split(',').slice(0, 3), ['飲食', 'レストラン', '食堂'], '送信リスト: グループ');
+    eq(mc(buildListOnlyArgs({ pref: ['大阪府'], industry_group: ['factory'] }, { exportDir, now: NOW, dryRun: true }).args), DEF, '件数を数える: factory=既定');
+    eq(mc(buildPromoteArgs({ pref: ['大阪府'], preset: 'b2b', industry_group: ['reform'], main_category: 'ネイル' }, { mode: 'report', exportDir, now: NOW }).args).split(',').slice(-1), ['ネイル'], 'CSV作成: グループ+追加');
+    eq(mc(buildPromoteArgs({ pref: ['大阪府'], preset: 'b2b' }, { mode: 'report', exportDir, now: NOW }).args), DEF, 'CSV作成: 何も選ばず空=既定');
+    ok(!buildPromoteArgs({ pref: ['大阪府'], preset: 'meo', industry_group: ['beauty'] }, { mode: 'report', exportDir, now: NOW }).args.includes('--main-category'), 'MEO用はグループを見ない');
+    ok(buildB2bScanArgs({ pref: ['大阪府'], industry_group: ['beauty'], main_category: 'あ'.repeat(21) }, { exportDir, now: NOW }).error, '追加キーワードが長すぎるとエラー');
+    const allGroups = require('../src/industryGroups').INDUSTRY_GROUPS.map((g) => g.id);
+    const all = buildB2bScanArgs({ pref: ['大阪府'], industry_group: allGroups }, { exportDir, now: NOW });
+    ok(!all.error, '業種グループを全部選んでもエラーにならない');
+    eq(mc(all.args).split(',').length, 64, '全グループ: 64語が --main-category に入る');
+    const many = Array.from({ length: 81 }, (_, i) => '語' + i).join('、');
+    ok(buildB2bScanArgs({ pref: ['大阪府'], main_category: many }, { exportDir, now: NOW }).error, '81語はエラー');
+    ok(!buildB2bScanArgs({ pref: ['大阪府'], main_category: many.split('、').slice(0, 80).join('、') }, { exportDir, now: NOW }).error, '80語はOK');
   }
 
   // IPの判定: 外から直接つないだ相手のヘッダは信用しない
@@ -265,6 +290,75 @@ function multipart(fields, files) {
     eq((await ctx.req(BASE + '/link', { method: 'POST', headers: { ...URLENC, cookie }, body: form({}) })).status, 403, 'つなぐもCSRF必須');
     await ctx.req(BASE + '/link', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ _csrf: csrf }) });
     eq(ctx.jobs.started[2].args, ['cli/warehouse-import.js', '--link-only', '--carry-forms'], 'つなぐの引数');
+    // 業種グループ(HTTP経由): 選んだグループ+追加キーワードがジョブの --main-category になる
+    {
+      const mcOf = (j) => j.args[j.args.indexOf('--main-category') + 1];
+      const n0 = ctx.jobs.started.length;
+      await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: ['大阪府'], preset: 'b2b', size: 'none', action: 'scan', industry_group: ['beauty', 'food'], main_category: '歯科', _csrf: csrf }) });
+      const g = mcOf(ctx.jobs.started[n0]).split(',');
+      ok(g[0] === '美容院' && g.includes('洋菓子') && g[g.length - 1] === '歯科' && g.length === 8 + 16 + 1, '診断: グループ2つ+追加がジョブ引数に入る');
+      await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: ['大阪府'], preset: 'b2b', size: 'none', action: 'listonly', industry_group: ['reform'], main_category: '', _csrf: csrf }) });
+      eq(mcOf(ctx.jobs.started[n0 + 1]).split(',').length, 15, '送信リスト: グループがジョブ引数に入る');
+      await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: ['大阪府'], preset: 'b2b', size: 'none', action: 'listcount', industry_group: ['beauty'], _csrf: csrf }) });
+      ok(mcOf(ctx.jobs.started[n0 + 2]).startsWith('美容院,') && ctx.jobs.started[n0 + 2].args.includes('--count-only'), '件数を数える: 同じ合成が効く');
+      await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: ['大阪府'], preset: 'b2b', size: 'none', action: 'listonly', main_category: '', _csrf: csrf }) });
+      eq(mcOf(ctx.jobs.started[n0 + 3]), '製造,加工,建設,工事,工務店,板金,鉄工,製作所,塗装,設備,機械,金属,工場,整備', '何も選ばず空=今までの既定と同じ引数');
+      // 画面: 初回は factory だけ選択・追加欄は空。エラーで戻ったら選択と追加キーワードを復元
+      const first = await (await ctx.req(BASE + '/export?reset=1', { headers: { cookie } })).text();
+      ok(/value="factory" checked/.test(first) && !/value="beauty" checked/.test(first) && /name="main_category" rows="3"><\/textarea>/.test(first), '初回: factoryだけチェック・追加欄は空');
+      const back = await ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ pref: [], preset: 'b2b', size: 'none', action: 'scan', industry_group: ['beauty'], main_category: '歯科', _csrf: csrf }) });
+      const bh = await back.text();
+      ok(back.status === 400 && /value="beauty" checked/.test(bh) && !/value="factory" checked/.test(bh) && />歯科<\/textarea>/.test(bh), '再表示: 選んだグループと追加キーワードを復元');
+    }
+    // 取り出し条件の保存と復元(ブラウザの「戻る」で条件が消えない)
+    {
+      const lf = path.join(tmp, 'lastform-own.json');
+      const fresh = await boot({ lastFormFile: lf });
+      try {
+        const ck = (await login(fresh)).cookie;
+        const cs = await csrfOf(fresh, ck);
+        const g0 = await (await fresh.req(BASE + '/export', { headers: { cookie: ck } })).text();
+        ok(!g0.includes('前回の条件を入れています') && /value="factory" checked/.test(g0), '保存前: 初期状態・注記なし');
+        eq((await fresh.req(BASE + '/export?from=1', { headers: { cookie: ck } })).status, 200, '作業が無いときの ?from= もエラーにならない');
+        const cond = { pref: ['大阪府', '京都府'], preset: 'b2b', size: 'exclude_large', action: 'listcount', industry_group: ['beauty', 'food'], main_category: '歯科、整体', limit: '1234', send_mode: 'direct', direct_days: '45', param_shop_id: '1', _csrf: cs };
+        const pr = await fresh.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie: ck }, body: form(cond) });
+        eq(pr.status, 303, '条件つきで作業開始');
+        const saved = fresh.jobs.started[0].form;
+        ok(saved && !('_csrf' in saved) && !('action' in saved), '作業の記録に条件が付く(CSRFと操作名は除く)');
+        eq([saved.pref, saved.industry_group, saved.main_category, saved.limit, saved.direct_days], [['大阪府', '京都府'], ['beauty', 'food'], '歯科、整体', '1234', '45'], '条件の中身');
+        const lastJson = JSON.parse(fs.readFileSync(lf, 'utf8'));
+        eq(lastJson.main_category, '歯科、整体', '「最後の条件」がファイルに残る');
+        const chk = (h, m) => {
+          ok(/name="pref" value="大阪府" checked/.test(h) && /name="pref" value="京都府" checked/.test(h) && !/name="pref" value="東京都" checked/.test(h), m + ': 県');
+          ok(/value="beauty" checked/.test(h) && /value="food" checked/.test(h) && !/value="factory" checked/.test(h), m + ': 業種グループ');
+          ok(/>歯科、整体<\/textarea>/.test(h), m + ': 追加キーワード');
+          ok(/value="1234"/.test(h) && /value="45"/.test(h) && /name="send_mode" value="direct" checked/.test(h) && /name="size" value="exclude_large" checked/.test(h), m + ': 上限・日数・送り方・規模');
+          ok(/name="param_shop_id" value="1" checked/.test(h), m + ': お店発見伝用のチェック');
+        };
+        const hf = await (await fresh.req(BASE + '/export?from=1', { headers: { cookie: ck } })).text();
+        chk(hf, '?from=');
+        ok(hf.includes('#1 の条件を入れています'), '?from= の注記');
+        const hl = await (await fresh.req(BASE + '/export', { headers: { cookie: ck } })).text();
+        chk(hl, '前回条件');
+        ok(hl.includes('前回の条件を入れています') && hl.includes('/export?reset=1'), '前回条件の注記と初期化リンク');
+        const hr = await (await fresh.req(BASE + '/export?reset=1', { headers: { cookie: ck } })).text();
+        ok(!/name="param_shop_id"[^>]*checked/.test(hr) && /value="factory" checked/.test(hr) && !/value="beauty" checked/.test(hr) && !/name="pref" value="大阪府" checked/.test(hr) && !hr.includes('前回の条件を入れています'), 'reset=1: 初期状態');
+        const hx = await fresh.req(BASE + '/export?from=999', { headers: { cookie: ck } });
+        const hxt = await hx.text();
+        ok(hx.status === 200 && /value="factory" checked/.test(hxt) && !hxt.includes('の条件を入れています'), '存在しないジョブID: 初期状態');
+        const hy = await fresh.req(BASE + '/export?from=abc', { headers: { cookie: ck } });
+        eq(hy.status, 200, '不正なジョブID: エラーにならない');
+        const jp = await (await fresh.req(BASE + '/jobs/1', { headers: { cookie: ck } })).text();
+        ok(jp.includes(BASE + '/export?from=1') && jp.includes('条件を足して作り直す'), 'ジョブ画面に戻るリンク');
+        // 電話営業リストは保存しない・リンクも出さない
+        await fresh.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie: ck }, body: form({ action: 'phonelist', pref: ['兵庫県'], _csrf: cs }) });
+        const pj = fresh.jobs.started.length;
+        const jp2 = await (await fresh.req(BASE + '/jobs/' + pj, { headers: { cookie: ck } })).text();
+        ok(!jp2.includes('/export?from='), '条件の無い作業(電話営業リスト等)にはリンクを出さない');
+        const hl2 = await (await fresh.req(BASE + '/export', { headers: { cookie: ck } })).text();
+        ok(/name="pref" value="大阪府" checked/.test(hl2), '電話営業リストは前回条件を上書きしない');
+      } finally { fresh.server.close(); }
+    }
     // 実行中は断る
     ctx.jobs.setBusy(true);
     const busy = await ctx.req(BASE + '/link', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ _csrf: csrf }) });
@@ -360,6 +454,30 @@ function multipart(fields, files) {
       eq([spec.meta.direct, spec.meta.listOnly, spec.meta.withPage], [true, true, false], '送信リスト: job の meta');
       const lj = await (await ctx.req(BASE + '/jobs/' + ctx.jobs.started.length, { headers: { cookie } })).text();
       ok(lj.includes('診断なし・倉庫から直接。営業管理には登録していません。送信結果は毎時自動で倉庫に取り込まれます'), '送信リスト: 作業画面の文言');
+    }
+
+    // お店発見伝用([param3] に店IDを入れる)
+    {
+      const page = await (await ctx.req(BASE + '/export', { headers: { cookie } })).text();
+      ok(page.includes('name="param_shop_id"') && page.includes('お店発見伝用([param3] に店IDを入れる)') && page.includes('w123 のような店ID'), '画面: お店発見伝用のチェックと説明');
+      ok(!/name="param_shop_id"[^>]*checked/.test(page), '画面: 初期はチェックなし');
+      const post = (o) => ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ preset: 'b2b', _csrf: csrf, pref: ['大阪府'], ...o }) });
+      const last = () => ctx.jobs.started[ctx.jobs.started.length - 1];
+      await post({ action: 'listonly', param_shop_id: '1' });
+      ok(last().args.includes('--param3-shop-id') && last().meta.param3ShopId === true, 'お店発見伝用: チェックで --param3-shop-id が付く');
+      const withJob = ctx.jobs.started.length;
+      const jp = await (await ctx.req(BASE + '/jobs/' + withJob, { headers: { cookie } })).text();
+      ok(jp.includes('[param3]: 店ID(本文のURLに &amp;id=[param3] を付けてください)'), 'お店発見伝用: 作業画面の注意');
+      await post({ action: 'listonly' });
+      ok(!last().args.includes('--param3-shop-id') && !last().meta.param3ShopId, 'お店発見伝用: チェックなしなら付かない');
+      const jp0 = await (await ctx.req(BASE + '/jobs/' + ctx.jobs.started.length, { headers: { cookie } })).text();
+      ok(!jp0.includes('[param3]: 店ID'), 'お店発見伝用: チェックなしなら注意は出ない');
+      await post({ action: 'listcount', param_shop_id: '1' });
+      ok(!last().args.includes('--param3-shop-id'), 'お店発見伝用: 件数を数えるボタンでは付けない');
+      await post({ action: 'make', param_shop_id: '1' });
+      ok(!last().args.includes('--param3-shop-id'), 'お店発見伝用: CSVを作るでは付かない');
+      await post({ action: 'scan', param_shop_id: '1' });
+      ok(!last().args.includes('--param3-shop-id'), 'お店発見伝用: 診断して文面も作るでは付かない');
     }
 
     // 送れる件数を数える(記録しない)

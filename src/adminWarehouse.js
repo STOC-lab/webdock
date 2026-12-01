@@ -37,6 +37,7 @@ const MAX_UPLOAD_FILES = 200;
 const MAX_ZIP_ENTRY_BYTES = 600 * 1024 * 1024;
 const MAX_ZIP_TOTAL_BYTES = 3 * 1024 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 2000;
+const MAX_CATEGORY_WORDS = 80; // 業種キーワードの語数の上限。業種グループを全部選ぶと64語になるため80
 const IMPORT_PATTERN = 'gmp_*.csv';
 const GMP_CSV = /^gmp_.+\.csv$/i;
 const EXPORT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.csv$/;
@@ -52,7 +53,7 @@ const GROUP_FILE = /^(?:group_[a-z_]+_(?:\d+件(?:_確認用)?\.csv|本文\.txt|
 const SINGLE_FILE = /^(?:send_(?:(?:sender|whd)_\d{8}_\d{6}_[0-9a-f]{4}|DRYRUN(?:-\d{1,2})?)\.csv|確認用\.csv|要確認_freedial\.csv|本文\.txt|まとめ\.txt|result\.json)$/;
 const SENDER_CODE = /^(?:(?:sender|whd)_\d{8}_\d{6}_[0-9a-f]{4}|DRYRUN(?:-\d{1,2})?)$/;
 const GROUP_TEXT_MAX = 64 * 1024; // 画面に出す本文の上限
-const DEFAULT_MAIN_CATEGORY = '製造,加工,建設,工事,工務店,板金,鉄工,製作所,塗装,設備,機械,金属,工場,整備';
+const { INDUSTRY_GROUPS, DEFAULT_MAIN_CATEGORY, mergeKeywords } = require('./industryGroups'); // 既定は業種グループ factory と同じ並び
 const VIEWS = path.join(__dirname, '..', 'views', 'admin');
 
 // ---- 小さな道具 ----
@@ -186,6 +187,11 @@ function extractZip(zipPath, destDir, limits = {}) {
 
 // ---- 取り出し(promote)の引数づくり ----
 
+/** 取り出し画面の主業種: 選んだ業種グループ(industry_group)と追加キーワード(main_category)を合成する。どちらも空なら空文字(呼び出し側で既定値)。 */
+function mainCategoryFromBody(body) {
+  return mergeKeywords(body.industry_group, body.main_category);
+}
+
 /** 取り出し画面のフォーム内容 → warehouse-promote.js に渡す引数の配列。入力が不正なら { error } */
 function buildPromoteArgs(body, { mode, exportDir, now }) {
   const prefs = toList(body.pref).filter((p, i, a) => a.indexOf(p) === i);
@@ -200,9 +206,9 @@ function buildPromoteArgs(body, { mode, exportDir, now }) {
   }
   const args = ['cli/warehouse-promote.js', '--prefecture', prefs.join(',')];
   if (preset === 'b2b') {
-    const raw = String(body.main_category || '').trim() || DEFAULT_MAIN_CATEGORY;
+    const raw = mainCategoryFromBody(body) || DEFAULT_MAIN_CATEGORY;
     const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
-    if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
+    if (!cats.length || cats.length > MAX_CATEGORY_WORDS || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
       return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
     }
     args.push('--main-category', cats.join(','), '--no-rules');
@@ -249,9 +255,9 @@ function buildB2bScanArgs(body, { exportDir, now }) {
     limit = Number(String(body.limit).trim());
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000000) return { error: '上限件数は1以上の整数で入力してください。' };
   }
-  const raw = String(body.main_category || '').trim() || DEFAULT_MAIN_CATEGORY;
+  const raw = mainCategoryFromBody(body) || DEFAULT_MAIN_CATEGORY;
   const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
-  if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
+  if (!cats.length || cats.length > MAX_CATEGORY_WORDS || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
     return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
   }
   const args = ['cli/batch-scan.js', '--source', 'warehouse', '--template', 'b2b', '--prefecture', prefs.join(','), '--main-category', cats.join(',')];
@@ -290,9 +296,9 @@ function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
     limit = Number(String(body.limit).trim());
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000000) return { error: '上限件数は1以上の整数で入力してください。' };
   }
-  const raw = String(body.main_category || '').trim() || DEFAULT_MAIN_CATEGORY;
+  const raw = mainCategoryFromBody(body) || DEFAULT_MAIN_CATEGORY;
   const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
-  if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
+  if (!cats.length || cats.length > MAX_CATEGORY_WORDS || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
     return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
   }
   const args = ['cli/batch-scan.js', '--source', 'warehouse', '--template', 'b2b', '--prefecture', prefs.join(','), '--main-category', cats.join(','), '--form-found'];
@@ -301,7 +307,10 @@ function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
   const singleDir = uniqueDirName(dryRun ? 'count' : 'b2b', now, exportDir);
   args.push('--limit', String(limit), '--single-out', path.join(exportDir, singleDir), '--direct', '--no-scan', '--min-days-since-sent-wh', String(days));
   if (dryRun) args.push('--dry-run', '--count-only'); // 数えるだけ: 倉庫の送信履歴に何も書かず、送信用CSVも作らない
-  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}) };
+  // お店発見伝用: [param3] に店IDを入れる(送信リストを作るときだけ。件数を数えるときはCSVを作らないので付けない)
+  const param3ShopId = !!body.param_shop_id && !dryRun;
+  if (param3ShopId) args.push('--param3-shop-id');
+  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}), ...(param3ShopId ? { param3ShopId: true } : {}) };
 }
 
 /**
@@ -333,7 +342,7 @@ function buildPhoneListArgs(body, { exportDir, now }) {
   const raw = String(body.main_category || '').trim();
   if (raw) {
     const cats = raw.split(/[,、，\s]+/).map((x) => x.trim()).filter(Boolean);
-    if (!cats.length || cats.length > 60 || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
+    if (!cats.length || cats.length > MAX_CATEGORY_WORDS || cats.some((c) => c.length > 20 || /[\u0000-\u001f]/.test(c))) {
       return { error: '業種キーワードの入力が正しくありません(カンマ区切り・1語20文字まで)。' };
     }
     args.push('--main-category', cats.join(','));
@@ -721,7 +730,7 @@ function registerAdminWarehouse(app, deps = {}) {
       .map((b) => ({ code: b.code, count: Number(b.count) || 0, file: `send_${b.code}.csv`, url: url(`send_${b.code}.csv`) }));
     const link = (n) => (g.names.includes(n) ? { name: n, url: url(n) } : null);
     return {
-      dirName, dryRun: !!r.dryRun, withPage: !!r.withPage, direct: !!r.direct, listOnly: !!r.listOnly, count: Number(r.count) || 0, batches,
+      dirName, dryRun: !!r.dryRun, withPage: !!r.withPage, direct: !!r.direct, listOnly: !!r.listOnly, param3ShopId: !!r.param3ShopId, count: Number(r.count) || 0, batches,
       freedial: link('要確認_freedial.csv'), reviewCount: Number(r.reviewCount) || 0,
       limit: Number(r.limit) || 0, available: Number(r.available) || 0,
       byPref: Array.isArray(r.byPref) ? r.byPref.filter((x) => Array.isArray(x) && x.length === 2).map(([pref, n]) => ({ pref: String(pref), n: Number(n) || 0 })) : [], // [[県, 件数], ...]
@@ -881,10 +890,54 @@ function registerAdminWarehouse(app, deps = {}) {
   }
 
   // ===== 取り出し(CSVを作る) =====
+  // 取り出しフォームの条件を保存する(ブラウザの「戻る」で条件が消えないように)。
+  // 作業の記録(メモリ)に付ける + 「最後に使った条件」をJSONファイルに残す(再起動しても残る。管理画面は1人で使う前提)
+  const lastFormFile = path.resolve(deps.lastFormFile || process.env.WAREHOUSE_LAST_FORM_FILE || path.join(__dirname, '..', 'data', 'export_last_form.json'));
+  function pickForm(body) {
+    const out = {};
+    for (const [k, v] of Object.entries(body || {})) {
+      if (k === '_csrf' || k === 'action' || !/^[a-z_]{1,40}$/.test(k)) continue;
+      const vals = (Array.isArray(v) ? v : [v]).filter((x) => typeof x === 'string').map((x) => x.slice(0, 500)).slice(0, 100);
+      if (!vals.length) continue;
+      out[k] = Array.isArray(v) ? vals : vals[0];
+    }
+    return out;
+  }
+  function loadLastForm() {
+    try {
+      const o = JSON.parse(fs.readFileSync(lastFormFile, 'utf8'));
+      return o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length ? pickForm(o) : null;
+    } catch { return null; }
+  }
+  function saveLastForm(form) {
+    try {
+      fs.mkdirSync(path.dirname(lastFormFile), { recursive: true });
+      const tmpFile = lastFormFile + '.tmp';
+      fs.writeFileSync(tmpFile, JSON.stringify(form), 'utf8');
+      fs.renameSync(tmpFile, lastFormFile);
+    } catch (e) { console.error('[admin] 取り出し条件を保存できませんでした:', e && e.message); }
+  }
+  // 取り出しフォームから作業を始める(条件を作業の記録と「最後の条件」に残す)
+  function startExportJob(req, opts) {
+    const form = pickForm(req.body);
+    const r = jobs.start({ ...opts, form });
+    if (r.ok) saveLastForm(form);
+    return r;
+  }
   const exportPage = (req, res, extra = {}, status = 200) => page(req, res, 'export', {
-    nav: 'export', prefectures: PREFECTURES, defaultMain: DEFAULT_MAIN_CATEGORY, exports: listExports(), groupDirs: listGroupDirs(), form: {}, phoneForm: null, ...extra,
+    nav: 'export', prefectures: PREFECTURES, industryGroups: INDUSTRY_GROUPS, exports: listExports(), groupDirs: listGroupDirs(), form: {}, phoneForm: null, ...extra,
   }, status);
-  router.get('/export', wrap((req, res) => exportPage(req, res)));
+  router.get('/export', wrap((req, res) => {
+    // ?reset=1 は初期状態。?from=<作業ID> はその作業の条件。何も無ければ最後に使った条件(「戻る」対策。サーバー側で埋める)
+    if (req.query.reset) return exportPage(req, res);
+    if (req.query.from !== undefined) {
+      const j = /^\d{1,9}$/.test(String(req.query.from)) ? jobs.get(req.query.from) : null;
+      if (j && j.form && Object.keys(j.form).length) return exportPage(req, res, { form: j.form, restored: 'job', restoredId: j.id });
+      return exportPage(req, res);
+    }
+    const last = loadLastForm();
+    return exportPage(req, res, last ? { form: last, restored: 'last' } : {});
+  }));
   router.post('/export', wrap(async (req, res) => {
     // 電話営業リスト(別フォーム)。preset の判定より前に分岐する
     if (req.body.action === 'phonelist') {
@@ -900,9 +953,9 @@ function registerAdminWarehouse(app, deps = {}) {
     if (req.body.action === 'listonly') {
       const lb = buildListOnlyArgs(req.body, { exportDir, now: now() });
       if (lb.error) return exportPage(req, res, { error: lb.error, form: req.body }, 400);
-      const lr = jobs.start({
+      const lr = startExportJob(req, {
         title: '送信リストだけ作る(診断なし・倉庫から直接)',
-        args: lb.args, meta: { singleDir: lb.singleDir, withPage: false, direct: true, listOnly: true },
+        args: lb.args, meta: { singleDir: lb.singleDir, withPage: false, direct: true, listOnly: true, ...(lb.param3ShopId ? { param3ShopId: true } : {}) },
       });
       if (!lr.ok) return exportPage(req, res, { error: lr.message, runningId: lr.runningId, form: req.body }, 409);
       return res.redirect(303, `${BASE}/jobs/${lr.id}`);
@@ -910,7 +963,7 @@ function registerAdminWarehouse(app, deps = {}) {
     if (req.body.action === 'listcount') {
       const cb = buildListOnlyArgs(req.body, { exportDir, now: now(), dryRun: true });
       if (cb.error) return exportPage(req, res, { error: cb.error, form: req.body }, 400);
-      const cr = jobs.start({
+      const cr = startExportJob(req, {
         title: '送れる件数を数える(記録しない)',
         args: cb.args, meta: { singleDir: cb.singleDir, withPage: false, direct: true, listOnly: true, dryRun: true, countOnly: true },
       });
@@ -924,7 +977,7 @@ function registerAdminWarehouse(app, deps = {}) {
       }
       const sb = req.body.preset === 'stocsent' ? buildStocSentScanArgs(req.body, { exportDir, now: now() }) : buildB2bScanArgs(req.body, { exportDir, now: now() });
       if (sb.error) return exportPage(req, res, { error: sb.error, form: req.body }, 400);
-      const sr = jobs.start({
+      const sr = startExportJob(req, {
         title: sb.direct ? '診断して文面も作る(倉庫から直接・御社専用ページ付き)' : (sb.withPage ? '診断して文面も作る(御社専用ページ付き)' : '診断して文面も作る'),
         args: sb.args, meta: { exportFile: sb.exportFile, singleDir: sb.singleDir, withPage: sb.withPage, ...(sb.direct ? { direct: true } : {}) },
       });
@@ -935,7 +988,7 @@ function registerAdminWarehouse(app, deps = {}) {
     const built = buildPromoteArgs(req.body, { mode, exportDir, now: now() });
     if (built.error) return exportPage(req, res, { error: built.error, form: req.body }, 400);
     const title = mode === 'report' ? '件数の確認' : (built.preset === 'b2b' ? '工場・建設用CSVを作る' : 'MEO用CSVを作る');
-    const r = jobs.start({ title, args: built.args, meta: { exportFile: built.exportFile } });
+    const r = startExportJob(req, { title, args: built.args, meta: { exportFile: built.exportFile } });
     if (!r.ok) return exportPage(req, res, { error: r.message, runningId: r.runningId, form: req.body }, 409);
     res.redirect(303, `${BASE}/jobs/${r.id}`);
   }));

@@ -7,6 +7,7 @@
   var hasForm = form && Object.keys(form).length;
   var size = f.size || 'none';
   var formFound = form && Object.keys(form).length ? !!f.form_found : true;
+  var selGroups = toArr(f.industry_group);
   var sendMode = f.send_mode === 'direct' ? 'direct' : 'stoc';
   var directNg = ['兵庫県', '岡山県', '徳島県', '香川県', '愛媛県', '高知県']; // 倉庫から直接は送れない県(src/warehouseSends.js と同じ)
   var pf = phoneForm || {};
@@ -14,6 +15,7 @@
   var pSize = pf.size || 'none';
 %>
 <section class="adm-card">
+  <% if (typeof restored !== 'undefined' && restored) { %><p class="adm-help" id="restored"><%= restored === 'job' ? '#' + restoredId + ' の条件を入れています' : '前回の条件を入れています' %> ・ <a href="<%= BASE %>/export?reset=1">初期状態に戻す</a></p><% } %>
   <h1>取り出し(営業管理に入れるCSVを作る)</h1>
   <p class="adm-help">倉庫から、まだ営業管理に入っていない店を選んでCSV(Shift_JIS)にします。</p>
   <form method="post" action="<%= BASE %>/export" id="exform">
@@ -40,8 +42,14 @@
       <label class="adm-check"><input type="checkbox" name="with_page_stoc" value="1" <%= hasForm ? (f.with_page_stoc ? 'checked' : '') : 'checked' %>> 御社専用ページのURLを入れる(既定はON。外すこともできます)</label>
     </div>
     <div id="b2bbox" class="adm-sub">
-      <label>主業種のキーワード(カンマ区切り)</label>
-      <textarea class="adm-input" name="main_category" rows="3"><%= f.main_category || defaultMain %></textarea>
+      <label>業種グループ(選ぶとキーワードが入ります)</label>
+      <% industryGroups.forEach(function (g) { %>
+      <label class="adm-check"><input type="checkbox" name="industry_group" value="<%= g.id %>" <%= (hasForm ? selGroups.indexOf(g.id) >= 0 : g.id === 'factory') ? 'checked' : '' %>> <%= g.label %><span class="adm-help"><%= g.keywords.join('、') %></span></label>
+      <% }) %>
+      <label>追加のキーワード(任意・カンマ区切り。グループにない業種を足せます)</label>
+      <textarea class="adm-input" name="main_category" rows="3"><%= f.main_category || '' %></textarea>
+      <p class="adm-help" id="kwcount"></p>
+      <p class="adm-help">グループを1つも選ばず追加も空のときは、工場・製造・建設のキーワードで絞ります。</p>
       <p class="adm-help">送り方:</p>
       <label class="adm-radio"><input type="radio" name="send_mode" value="stoc" <%= sendMode === 'stoc' ? 'checked' : '' %>> 営業管理経由(今までどおり・既定)<span class="adm-help">営業管理にバッチを登録し、送信結果は営業管理へ戻ります。</span></label>
       <label class="adm-radio"><input type="radio" name="send_mode" value="direct" <%= sendMode === 'direct' ? 'checked' : '' %>> 倉庫から直接(営業管理に入れない・専用ページ付き)<span class="adm-help">送ったことは倉庫の送信履歴だけに残します。<%= directNg.join('・') %> は選べません(営業管理経由だけ)。営業管理の店と一致した店でクレーム・失注・契約・送信済み・配信停止のものと、フリーダイヤルだけで一致した店(要確認)は送りません。送信結果の取り込みは今後の機能です。</span></label>
@@ -70,6 +78,8 @@
       <button class="adm-btn adm-btn2" type="submit" name="action" value="listonly" id="listonlybtn">送信リストだけ作る(診断なし・倉庫から直接)</button>
       <button class="adm-btn adm-btn2" type="submit" name="action" value="listcount" id="listcountbtn">送れる件数を数える(記録しない)</button>
     </div>
+    <label class="adm-check" id="param3box"><input type="checkbox" name="param_shop_id" value="1" <%= f.param_shop_id ? 'checked' : '' %>> お店発見伝用([param3] に店IDを入れる)</label>
+    <p class="adm-help" id="param3help">本文のURLに &amp;id=[param3] を付けると、申込がどの店から来たかが自動でわかります。チェックすると [param3] には評価・口コミの代わりに w123 のような店IDが入ります。「送信リストだけ作る」のときだけ効きます。</p>
     <p class="adm-help" id="listcounthelp">送信リストだけ作ると同じ条件で、送れる件数を県ごとに数えます。送信履歴には記録せず、CSVも使いません。</p>
     <p class="adm-help" id="listonlyhelp">「送信リストだけ作る」は工場・建設用だけです。無料掲載の案内など、文面を送信ツール側で決める送信用です。診断・専用ページはなく、倉庫のフォームが見つかった店から送信用CSVだけを作り、送ったことは倉庫の送信履歴に記録します(営業管理には登録しません。結果は毎時自動で取り込まれます)。<%= directNg.join('・') %> は選べません。使う欄: 県・主業種キーワード・規模・上限件数・「倉庫の送信履歴で外す日数」。</p>
     <p class="adm-help" id="scanhelp">「診断して文面も作る」は工場・建設用と、送信成功済みの店だけです。各サイトを診断し、問い合わせ用の文面(件名・本文)つきのCSV(UTF-8)を作ります。出力済みの印は付きません。1サイト1〜3秒ほどかかり、2,000サイトでおよそ1時間前後です(この間、他の作業は始められません)。</p>
@@ -138,6 +148,8 @@
     document.getElementById('scanhelp').style.display = b || st ? '' : 'none';
     document.getElementById('listonlybtn').style.display = b ? '' : 'none';
     document.getElementById('listonlyhelp').style.display = b ? '' : 'none';
+    document.getElementById('param3box').style.display = b ? '' : 'none';
+    document.getElementById('param3help').style.display = b ? '' : 'none';
     document.getElementById('listcountbtn').style.display = b ? '' : 'none';
     document.getElementById('listcounthelp').style.display = b ? '' : 'none';
     document.getElementById('makebtn').style.display = st ? 'none' : '';
@@ -154,6 +166,20 @@
     });
   }
   var DIRECT_NG = <%- JSON.stringify(directNg) %>;
+  // 選んだ業種グループ+追加キーワードの語数(重複は1語。サーバー側の合成と同じ数え方)
+  var GROUPS = <%- JSON.stringify(industryGroups.map(function (g) { return { id: g.id, keywords: g.keywords }; })) %>;
+  function kwCount() {
+    var seen = {}, n = 0;
+    function add(k) { if (k && !seen[k]) { seen[k] = 1; n++; } }
+    var on = {};
+    Array.prototype.forEach.call(form.querySelectorAll('input[name=industry_group]:checked'), function (c) { on[c.value] = 1; });
+    GROUPS.forEach(function (g) { if (on[g.id]) g.keywords.forEach(add); });
+    form.main_category.value.split(/[,、，\s]+/).forEach(add);
+    document.getElementById('kwcount').textContent = n ? '合計 ' + n + ' 語' : '合計 0 語(工場・製造・建設のキーワードで絞ります)';
+  }
+  Array.prototype.forEach.call(form.querySelectorAll('input[name=industry_group]'), function (c) { c.addEventListener('change', kwCount); });
+  form.main_category.addEventListener('input', kwCount);
+  kwCount();
   Array.prototype.forEach.call(form.send_mode, function (r) { r.addEventListener('change', sync); });
   Array.prototype.forEach.call(form.preset, function (r) {
     r.addEventListener('change', function () {

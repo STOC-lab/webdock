@@ -24,7 +24,7 @@ function createJobRunner(opts = {}) {
   function snapshot(j, withLog) {
     const s = {
       id: j.id, title: j.title, status: j.status, startedAt: j.startedAt, endedAt: j.endedAt,
-      exitCode: j.exitCode, meta: j.meta, lineCount: j.lineCount,
+      exitCode: j.exitCode, meta: j.meta, lineCount: j.lineCount, form: j.form,
     };
     if (withLog) s.log = j.log.slice();
     return s;
@@ -52,14 +52,14 @@ function createJobRunner(opts = {}) {
     };
   }
 
-  /** 作業を始める。args は node に渡す引数の配列(最初はスクリプトのパス)。 */
-  function start({ title, args, meta }) {
+  /** 作業を始める。args は node に渡す引数の配列(最初はスクリプトのパス)。form は取り出し画面から始めたときの入力条件(画面に戻すため)。 */
+  function start({ title, args, meta, form }) {
     if (current && current.status === 'running') {
       return { ok: false, runningId: current.id, message: `別の作業(#${current.id} ${current.title})が実行中です。終わってからやり直してください。` };
     }
     const j = {
       id: ++seq, title: String(title || '作業'), status: 'running', startedAt: Date.now(), endedAt: null,
-      exitCode: null, meta: meta || {}, log: [], lineCount: 0,
+      exitCode: null, meta: meta || {}, log: [], lineCount: 0, form: form || null,
     };
     current = j;
     jobs.unshift(j);

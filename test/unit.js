@@ -217,6 +217,11 @@ allowed.forEach(ip => ok(isBlockedIp(ip)===false, 'should allow '+ip));
   process.stdout.write(lo.stdout || '');
   ok(lo.status === 0, 'listonly.test.js が通る');
 
+  // ---- 業種グループ(取り出し画面の主業種)。別ファイルのテストを子プロセスで走らせる ----
+  const ig = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'industryGroups.test.js')], { encoding: 'utf8' });
+  process.stdout.write(ig.stdout || '');
+  ok(ig.status === 0, 'industryGroups.test.js が通る');
+
   // ---- お店発見伝の無料掲載申込の取り込み・判定。別ファイルのテストを子プロセスで走らせる ----
   const om = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'omiseni.test.js')], { encoding: 'utf8' });
   process.stdout.write(om.stdout || '');
