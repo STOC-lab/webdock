@@ -718,3 +718,23 @@ node cli/gbp-debug.js --jsonl exports/phone_list_xxxx.csv.jsonl --limit 5
 - **見本であることの表示**: 最上部の帯・フッターの注記・`noindex`(meta と `X-Robots-Tag`)。写真には「写真はイメージです」。状態を「削除」にすると404になる(断られた店は作り直さない)。
 - **URL**: 既定は `https://webdock.stoc-plus.site/s/12345`。`.env` の `SAMPLE_BASE_URL`(例 `https://stoc.jp`)を設定すると CSV の見本URLが `https://stoc.jp/12345` になる(短縮URLの向け先の設定は別)。
 - **開いた回数**: ボット・プレビュー・HEAD は数えない。テスト: `npm run test:samples`(`npm test` にも含む)。
+
+## お店発見伝の無料掲載申込の取り込み・判定(`cli/import-omiseni-listings.js`)
+
+お店発見伝(omiseni-go.jp)の無料掲載の申込を、倉庫(`stoc_master.omiseni_listing_requests`)に毎時取り込み、**倉庫から問い合わせを送った店(`webdock_sends`)からの申込か**を判定します。判定結果は、あとで STOC営業管理が読んで店を登録し、STOC列に印を付けます(WEBドックは STOC列を書きません)。
+
+- **事前**: `mysql --default-character-set=utf8mb4 < sql/warehouse_migrate_015.sql`(何度実行しても安全。先に `warehouse_migrate_010.sql` を適用しておく。取り消しは `sql/warehouse_migrate_015_rollback.sql`)。表がないときは、適用するSQLファイル名を表示して止まります。
+- **`.env` に足す**: `OMISENI_EXPORT_TOKEN=(お店発見伝の読み出し口のトークン。必須。なければ設定方法を表示して止まる)` / 読み出し口を変えるときだけ `OMISENI_EXPORT_URL=(URL)`(既定 `https://omiseni-go.jp/api/free-listing/export`)。トークンはログに出しません。
+- **実行**: `node cli/import-omiseni-listings.js [--since 2026-11-27] [--dry-run] [--rematch-days 7]`
+  - `--since`: この日(日本時間0時)以降の申込を取る。省略時は、表の `MAX(applied_at)` の1日前(表が空なら 2026-11-27)。
+  - `--dry-run`: 倉庫に何も書かず、件数だけ出す。
+  - `--rematch-days`: まだ店が決まっていない申込のうち、申込日時がN日以内(既定7)のものを毎回判定し直す(送信結果の取り込みが遅れることがあるため)。
+  - 申込は id で upsert(申込内容の列だけ更新。判定の列とSTOC列は消さない)。同じ id が重複して返っても1行になるので、何度実行しても安全。同時に2つ動かないようロックする。
+  - 結果は「取得N件・新規N件・id一致N・電話一致N・複数一致で保留N」と日本語で表示。ログに電話・メールは出さない(件数と店IDだけ)。
+- **判定の決まり**(`src/omiseniListing.js`)
+  1. `source_id` が `w<数字>`(例 `w123`)で、その店が倉庫(`shops`)にある → **id一致**。`send_id` は申込日時より前の、その店の最新の送信(なければ NULL のまま id 一致)。
+  2. そうでなければ、申込の電話番号(数字だけにそろえる。全角・ハイフン・空白・`+81` を考慮)と、**申込日時の60日前〜申込日時に送信記録がある店**の電話番号(`shops.phone`。`,` `/` `、` で複数入るので分けて数字化)を照合。ちょうど1店 → **電話一致**。2店以上 → 判定せず `match_note` に「電話が複数の店と一致(N店)」。0店 → 何もしない。
+  3. 10〜11桁以外の番号と、0120/0800/0570 は照合に使わない。
+  - 「送信日時」は `webdock_sends.created_at`(送信リストを記録した日時)。`sent_at` は結果の取り込み後にしか入らない(結果ファイルの更新時刻)ので使わない。送信の成功・失敗は問わない。
+- **cron**: `ops/cron.d/webdock-omiseni-listings`(毎時35分。送信結果の取り込みが毎時20分なのでその後)。設置: `sudo cp ops/cron.d/webdock-omiseni-listings /etc/cron.d/webdock-omiseni-listings`。ログは `/var/log/webdock-omiseni-listings.log`。
+- テスト: `node test/omiseni.test.js`(DB・ネットワーク不要。`npm test` にも含む)。

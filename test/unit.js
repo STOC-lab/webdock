@@ -222,6 +222,11 @@ allowed.forEach(ip => ok(isBlockedIp(ip)===false, 'should allow '+ip));
   process.stdout.write(ig.stdout || '');
   ok(ig.status === 0, 'industryGroups.test.js が通る');
 
+  // ---- お店発見伝の無料掲載申込の取り込み・判定。別ファイルのテストを子プロセスで走らせる ----
+  const om = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'omiseni.test.js')], { encoding: 'utf8' });
+  process.stdout.write(om.stdout || '');
+  ok(om.status === 0, 'omiseni.test.js が通る');
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })();
