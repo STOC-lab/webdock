@@ -243,6 +243,37 @@ async function runDirect(over = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
+  // ---- 前に送れなかった店(診断あり・倉庫から直接): まとめ.txt・result.json・再送用の印 ----
+  {
+    const FAILED = require('../src/exclusions').REASON.whFailed;
+    const go = async (over, filter) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-f-'));
+      const created = [];
+      fixRandom();
+      try {
+        await O.buildSingleFiles({
+          rows: ROWS(), outDir: dir, templates: T, now: NOW, direct: true, dryRun: false, withPage: true, env: ENV, resultsByStore: RESULTS,
+          pages: { async create(rows) { return rows.map((_, i) => `Tok${String(i + 1).padStart(7, '0')}`); }, async remove() {} },
+          filter: { prefecture: '大阪府', ...(filter || {}) }, preExcluded: over, matchedByShop: new Map(), reviewRows: [],
+          wh: { fetchShops: async () => SHOPS(), createBatch: async (o) => { created.push(JSON.parse(JSON.stringify(o))); return { code: o.code, count: o.items.length }; } },
+        });
+      } finally { restoreRandom(); }
+      const sum = fs.readFileSync(path.join(dir, 'まとめ.txt'), 'utf8');
+      const json = JSON.parse(fs.readFileSync(path.join(dir, 'result.json'), 'utf8'));
+      fs.rmSync(dir, { recursive: true, force: true });
+      return { sum, json, created };
+    };
+    const a = await go({ [FAILED]: 706 });
+    ok(a.sum.includes('前に送れなかったので除いた店: 706件') && a.sum.includes(`・${FAILED}: 706社`) && !a.sum.includes('再送用です'), '診断(直接): まとめに除いた件数');
+    eq([a.json.failedExcluded, a.json.onlyFailed], [706, undefined], '診断(直接): result.json に除いた件数');
+    eq(a.created[0].filter.only_failed, undefined, '診断(直接): ふだんのバッチに再送用の印は付かない');
+    const z = await go({});
+    ok(z.sum.includes('前に送れなかったので除いた店: 0件') && z.json.failedExcluded === 0, '診断(直接): 0件でも出す');
+    const r = await go({}, WS.ONLY_FAILED_FILTER);
+    ok(r.sum.includes('再送用です') && r.json.onlyFailed === true, '診断(直接・再送用): まとめと result.json');
+    eq([r.created[0].filter.only_failed, r.created[0].filter.note], [true, '再送用(前に送れなかった店だけ)'], '診断(直接・再送用): バッチの記録に印');
+  }
+
   // ---- 倉庫の店の取り出し ----
   {
     const pool = { async query(sql, params) { this.q = { sql, params }; return [[{ id: 5001, name: 'A', phone: '06-1', address_raw: '大阪府1', rating: '4.5', review_count: 9, website_url: 'https://a.jp' }]]; } };

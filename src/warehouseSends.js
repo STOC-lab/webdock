@@ -25,6 +25,13 @@ const DIRECT_EXCLUDED_PREFECTURES = ['兵庫県', '岡山県', '徳島県', '香
 const DEFAULT_MIN_DAYS_WH = 30;
 /** 「送信済み」に数える状態。failed・skipped は数えない(失敗した店は次回また送ってよい。営業お断りが理由の失敗は PR-4 の取り込みが shops.form_no_sales=1 にするので、warehouseWhere が外す) */
 const COUNTED_SEND_STATUS = ['pending', 'success'];
+/**
+ * 「前に送れなかった店」の判定に使う状態(送信結果の取り込み src/sendResults.js が付ける値。sql/warehouse_migrate_010.sql の ENUM)。
+ * 倉庫の送信履歴に failed・skipped が1回でもあり、success が1回もない店(期間は問わない)を「前に送れなかった店」とする。
+ */
+const FAILED_SEND_STATUS = ['failed', 'skipped'];
+/** 「前に送れなかった店だけを送る(再送用)」で作ったバッチに、バッチの記録(webdock_send_batches.filter_json)へ残す印。列は足さない */
+const ONLY_FAILED_FILTER = { only_failed: true, note: '再送用(前に送れなかった店だけ)' };
 const MAX_DAYS = 3650;
 
 const WH_BATCH_CODE_RE = /^whd_\d{8}_\d{6}_[0-9a-f]{4}$/;
@@ -92,6 +99,28 @@ async function loadWarehouseResendShopSet(pool, days) {
   return readIds(pool,
     `SELECT DISTINCT shop_id FROM ${SENDS} WHERE send_status IN (${COUNTED_SEND_STATUS.map((s) => `'${s}'`).join(',')}) AND created_at >= NOW() - INTERVAL ? DAY`,
     [days], 'shop_id', { what: '倉庫の送信履歴(webdock_sends)', tolerateMissing: false });
+}
+
+const FAILED_LIST = FAILED_SEND_STATUS.map((x) => `'${x}'`).join(',');
+
+/**
+ * 倉庫の送信履歴で「前に送れなかった店」(failed・skipped が1回でもあり、success が1回もない店。期間は問わない)の倉庫の店ID(shop_id)の集合。
+ * 直接送信で使う。読めなければ例外(失敗した店への再送を防ぐため、黙ってスキップしない)。
+ */
+async function loadWarehouseFailedShopSet(pool) {
+  return readIds(pool,
+    `SELECT DISTINCT f.shop_id AS shop_id FROM ${SENDS} f WHERE f.send_status IN (${FAILED_LIST}) AND NOT EXISTS (SELECT 1 FROM ${SENDS} ok WHERE ok.shop_id = f.shop_id AND ok.send_status = 'success')`,
+    [], 'shop_id', { what: '倉庫の送信履歴(webdock_sends)', tolerateMissing: false });
+}
+
+/**
+ * 営業管理経由の送信用。「前に送れなかった店」を「営業管理の店ID」(shops.stoc_store_id)に引き直した集合(営業管理に紐付いていない店は含まれない)。
+ * 表がなければ(移行010が未適用)警告して空の集合。それ以外の読み取りエラーは例外。
+ */
+async function loadWarehouseFailedStocSet(pool, { warn } = {}) {
+  return readIds(pool,
+    `SELECT DISTINCT s.stoc_store_id AS id FROM ${SENDS} f JOIN ${SHOPS} s ON s.id = f.shop_id WHERE f.send_status IN (${FAILED_LIST}) AND NOT EXISTS (SELECT 1 FROM ${SENDS} ok WHERE ok.shop_id = f.shop_id AND ok.send_status = 'success') AND s.stoc_store_id IS NOT NULL`,
+    [], 'id', { what: '倉庫の送信履歴(webdock_sends)', tolerateMissing: true, warn });
 }
 
 /** 倉庫の専用ページで「今後の案内は不要」と申し出た店の倉庫の店ID(shop_id)の集合。期間は問わない。直接送信で使う。読めなければ例外 */
@@ -228,8 +257,8 @@ async function checkDirectAccess(pool, { env = process.env, dryRun = false, chec
 }
 
 module.exports = {
-  SENDS, BATCHES, DIRECT_EXCLUDED_PREFECTURES, DEFAULT_MIN_DAYS_WH, COUNTED_SEND_STATUS, WH_BATCH_CODE_RE,
+  SENDS, BATCHES, DIRECT_EXCLUDED_PREFECTURES, DEFAULT_MIN_DAYS_WH, COUNTED_SEND_STATUS, FAILED_SEND_STATUS, ONLY_FAILED_FILTER, WH_BATCH_CODE_RE,
   directPrefectureError, assertDays, newBatchCode, normalizeFormUrl, formUrlKey,
-  loadWarehouseResendShopSet, loadOptOutShopSet, loadWarehouseResendStocSet, loadWarehouseOptOutStocSet, fetchWarehouseShops,
+  loadWarehouseResendShopSet, loadOptOutShopSet, loadWarehouseResendStocSet, loadWarehouseOptOutStocSet, loadWarehouseFailedShopSet, loadWarehouseFailedStocSet, fetchWarehouseShops,
   createBatch, grantStatements, checkDirectAccess,
 };

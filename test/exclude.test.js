@@ -338,6 +338,70 @@ const ok = (c, msg) => eq(!!c, true, msg);
     } finally { fs.rmSync(dir2, { recursive: true, force: true }); }
   }
 
+  // ===== 前に送れなかった店(failed・skipped があり success がない店)は、ふだんのリストに戻さない =====
+  {
+    // 判定: 倉庫の店ID(shop_id)の集合。failed・skipped が1回でもあり、success が1回もない店。期間は問わない・SELECTだけ
+    const p1 = fakeQ(() => [[{ shop_id: 21 }, { shop_id: '22' }, { shop_id: null }]]);
+    eq([...(await WS.loadWarehouseFailedShopSet(p1))], [21, 22], '前に送れなかった店: 倉庫の店IDの集合');
+    const q1 = p1.log[0].sql;
+    ok(/^SELECT /.test(q1) && q1.includes('FROM stoc_master.webdock_sends f') && q1.includes("f.send_status IN ('failed','skipped')")
+      && q1.includes("NOT EXISTS (SELECT 1 FROM stoc_master.webdock_sends ok WHERE ok.shop_id = f.shop_id AND ok.send_status = 'success')") && !/INTERVAL/.test(q1) && !/pending/.test(q1),
+    '前に送れなかった店: failed・skipped があり success がない・期間は問わない・pending は見ない');
+    eq(WS.FAILED_SEND_STATUS, ['failed', 'skipped'], '送れなかった状態は failed と skipped');
+    ok(JSON.stringify(WS.FAILED_SEND_STATUS.concat(WS.COUNTED_SEND_STATUS).sort()) === JSON.stringify(['failed', 'pending', 'skipped', 'success']), '送れなかった状態と送信済みの状態は重ならない');
+    // 直接送信: 読めなければ例外(表がなくても黙ってスキップしない)
+    let err = null;
+    try { await WS.loadWarehouseFailedShopSet(fakeQ(() => { throw Object.assign(new Error('no table'), { errno: 1146 }); })); } catch (e) { err = e; }
+    ok(err && err.stocCheck && /migrate_010/.test(err.message), '前に送れなかった店(直接): 表がなければ中止');
+    err = null;
+    try { await WS.loadWarehouseFailedShopSet(fakeQ(() => { throw new Error('boom'); })); } catch (e) { err = e; }
+    ok(err && err.stocCheck, '前に送れなかった店(直接): 読み取りエラーも中止');
+    // 営業管理経由: stoc_store_id に引き直す。表がなければ警告して空
+    const p2 = fakeQ(() => [[{ id: 300 }, { id: '301' }]]);
+    eq([...(await WS.loadWarehouseFailedStocSet(p2))], [300, 301], '前に送れなかった店(営業管理経由): 営業管理の店IDの集合');
+    const q2 = p2.log[0].sql;
+    ok(/^SELECT /.test(q2) && q2.includes('JOIN stoc_master.shops s ON s.id = f.shop_id') && q2.includes("f.send_status IN ('failed','skipped')") && q2.includes("ok.send_status = 'success'") && q2.includes('s.stoc_store_id IS NOT NULL') && !/INTERVAL/.test(q2),
+    '前に送れなかった店(営業管理経由): shop_id → shops.stoc_store_id・SELECTだけ');
+    const warns = [];
+    eq([...(await WS.loadWarehouseFailedStocSet(fakeQ(() => { throw Object.assign(new Error('no table'), { errno: 1146 }); }), { warn: (m) => warns.push(m) }))], [], '前に送れなかった店(営業管理経由): 表がなければ空');
+    ok(warns.length === 1 && warns[0].includes('warehouse_migrate_010.sql'), '前に送れなかった店(営業管理経由): 警告を出す');
+    err = null;
+    try { await WS.loadWarehouseFailedStocSet(fakeQ(() => { throw new Error('denied'); })); } catch (e) { err = e; }
+    ok(err && err.stocCheck, '前に送れなかった店(営業管理経由): 表以外のエラーは中止');
+
+    // 既定の除外(直接): 失敗した店を外し、N日以内・配信停止の除外はそのまま残る(先に当たった理由で数える)
+    const rowsF = [
+      { store_id: '1', url: 'https://a.jp' }, // 前に送れなかった
+      { store_id: '2', url: 'https://b.jp' }, // 前に送れなかった + 配信停止 → 配信停止が先
+      { store_id: '3', url: 'https://c.jp' }, // N日以内に送った(pending)
+      { store_id: '4', url: 'https://d.jp' }, // 普通の店
+      { store_id: '5', url: 'https://e.jp' }, // 前に送れなかった + N日以内(再送の間隔) → 日数が先
+    ];
+    const failedSet = new Set([1, 2, 5]);
+    const rF = EX.applyPreScanExclusions(rowsF, { whResendShopSet: new Set([3, 5]), whOptOutShopSet: new Set([2]), whFailedShopSet: failedSet });
+    eq(rF.rows.map((x) => x.store_id), ['4'], '既定: 前に送れなかった店は外れる');
+    eq(rF.counts, { '前に送れなかったので除いた店': 1, '倉庫の専用ページで配信停止': 1, '倉庫の送信履歴で送信済み(日数以内)': 2 }, '既定: 件数(日数・配信停止が先)');
+    eq(EX.REASON.whFailed, '前に送れなかったので除いた店', '表示名');
+    const rN = EX.applyPreScanExclusions(rowsF, { whResendShopSet: new Set([3, 5]), whOptOutShopSet: new Set([2]) });
+    eq(rN.rows.map((x) => x.store_id), ['1', '4'], '集合がなければ今までどおり(除外が増えるだけの変更)');
+    // 再送用(--only-failed): 前に送れなかった店だけ残し、N日以内・配信停止は今までどおり外す
+    const rO = EX.applyPreScanExclusions(rowsF, { whResendShopSet: new Set([3, 5]), whOptOutShopSet: new Set([2]), onlyFailedShopSet: failedSet });
+    eq(rO.rows.map((x) => x.store_id), ['1'], '再送用: 前に送れなかった店だけ(日数・配信停止は外す)');
+    eq(rO.counts, { '倉庫の専用ページで配信停止': 1, '前に送れなかった店ではない(再送用で除外)': 2, '倉庫の送信履歴で送信済み(日数以内)': 1 }, '再送用: 件数');
+    eq(EX.applyPreScanExclusions([{ store_id: '', url: 'https://x.jp' }, { url: 'https://y.jp' }], { onlyFailedShopSet: failedSet }).rows, [], '再送用: 店IDがない行は残さない');
+    // 営業管理経由: 営業管理の店IDで外す。従来の理由が先
+    const rowsS = [
+      { store_id: '1', url: 'https://a.jp', stocStoreId: '300' },
+      { store_id: '2', url: 'https://b.jp', stocStoreId: '301' }, // 倉庫から直接送信済みが先
+      { store_id: '3', url: 'https://c.jp', stocStoreId: '' }, // 営業管理に未登録(営業管理の店IDでは見ない)
+      { store_id: '4', url: 'https://d.jp', stocStoreId: '302' },
+    ];
+    const rS = EX.applyPreScanExclusions(rowsS, { whResendStocSet: new Set([301]), whFailedStocSet: new Set([300, 301]) });
+    eq(rS.rows.map((x) => x.store_id), ['3', '4'], '営業管理経由: 前に送れなかった店も外れる');
+    eq(rS.counts, { '前に送れなかったので除いた店': 1, '倉庫から直接送信済み(日数以内)': 1 }, '営業管理経由: 件数(従来の理由が先・直接と同じ表示名)');
+    eq(selectForScan(rowsS, { whFailedStocSet: new Set([300]) }, 1).rows.map((x) => x.store_id), ['2'], '営業管理経由: 除外のあとに limit');
+  }
+
   console.log(`exclude: ${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

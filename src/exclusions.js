@@ -20,6 +20,10 @@ const REASON = {
   // 倉庫から直接送るとき(--direct)
   whResend: '倉庫の送信履歴で送信済み(日数以内)',
   whOptOut: '倉庫の専用ページで配信停止',
+  // 前に送れなかった店(倉庫の送信履歴に failed・skipped があり success がない店)。ふだんは外す(営業管理経由・倉庫から直接の両方で同じ表示名)
+  whFailed: '前に送れなかったので除いた店',
+  // 「前に送れなかった店だけを送る(再送用)」のとき、前に送れなかった店ではない店を外した件数
+  whNotFailed: '前に送れなかった店ではない(再送用で除外)',
   matchedLost: '営業管理と一致した店が失注・契約',
   matchedClaim: '営業管理と一致した店がクレーム',
   matchedResend: '営業管理と一致した店がWEBドック送信済み・送信予定',
@@ -112,7 +116,8 @@ async function loadChainHosts(pool, candidateHosts, { columnExists, warn = (m) =
  *   [倉庫から直接] 倉庫の送信履歴 → 倉庫の配信停止(どちらも倉庫の店ID store_id で見る)
  *   → 送信済み → 配信不要の申し出(営業管理の店ID) → [営業管理経由] 倉庫から直接送信済み → 倉庫で配信停止(営業管理の店IDに引き直した集合) → 除外ドメイン指定 → チェーン。
  * ctx: { chainReason?:string(チェーンの理由の表示名。省略時 REASON.chain), resendSet?:Set<number>, optOutSet?:Set<number>(専用ページで「今後の案内は不要」), excludeList?:string[], chainHosts?:Set<string>,
- *        whResendShopSet?, whOptOutShopSet?:Set<number>(倉庫の店ID), whResendStocSet?, whOptOutStocSet?:Set<number>(営業管理の店ID。PR-3) }
+ *        whResendShopSet?, whOptOutShopSet?:Set<number>(倉庫の店ID), whResendStocSet?, whOptOutStocSet?:Set<number>(営業管理の店ID。PR-3),
+ *        whFailedShopSet?(前に送れなかった店の倉庫の店ID。外す) / whFailedStocSet?(同じ店の営業管理の店ID。外す) / onlyFailedShopSet?(再送用: この集合の店だけ残す。--direct のみ) }
  * 戻り: { rows, counts:{理由:件数} }(件数0の理由は含めない)
  */
 function applyPreScanExclusions(rows, ctx = {}) {
@@ -121,13 +126,17 @@ function applyPreScanExclusions(rows, ctx = {}) {
   const kept = [];
   for (const r of rows) {
     const shopId = /^\d+$/.test(String(r.store_id || '')) ? Number(r.store_id) : 0;
+    // 再送用(前に送れなかった店だけ): 先に、前に送れなかった店ではない店を外す。残りに、日数・配信停止などの除外を今までどおりかける
+    if (ctx.onlyFailedShopSet && !(shopId && ctx.onlyFailedShopSet.has(shopId))) { bump(REASON.whNotFailed); continue; }
     if (ctx.whResendShopSet && shopId && ctx.whResendShopSet.has(shopId)) { bump(REASON.whResend); continue; }
     if (ctx.whOptOutShopSet && shopId && ctx.whOptOutShopSet.has(shopId)) { bump(REASON.whOptOut); continue; }
+    if (ctx.whFailedShopSet && shopId && ctx.whFailedShopSet.has(shopId)) { bump(REASON.whFailed); continue; }
     const sid = /^\d+$/.test(String(r.stocStoreId || '')) ? Number(r.stocStoreId) : 0;
     if (ctx.resendSet && sid && ctx.resendSet.has(sid)) { bump(REASON.resend); continue; }
     if (ctx.optOutSet && sid && ctx.optOutSet.has(sid)) { bump(REASON.optout); continue; }
     if (ctx.whResendStocSet && sid && ctx.whResendStocSet.has(sid)) { bump(REASON.whResendStoc); continue; }
     if (ctx.whOptOutStocSet && sid && ctx.whOptOutStocSet.has(sid)) { bump(REASON.whOptOutStoc); continue; }
+    if (ctx.whFailedStocSet && sid && ctx.whFailedStocSet.has(sid)) { bump(REASON.whFailed); continue; }
     const host = siteHostOf(r.url);
     if (host && ctx.excludeList && matchesExcludeList(host, ctx.excludeList)) { bump(REASON.listed); continue; }
     if (host && ctx.chainHosts && ctx.chainHosts.has(host)) { bump(ctx.chainReason || REASON.chain); continue; }

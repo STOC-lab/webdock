@@ -148,7 +148,7 @@ function bodyLengths(body, items, { withPage = false } = {}) {
 
 const DIRECT_NOTE = '営業管理には登録していません。送信結果の取り込みは今後の機能で対応します';
 
-function summaryText({ batches, items, excluded, body, dryRun, now, scanned, preExcluded = {}, withPage = false, direct = false, reviewCount = 0 }) {
+function summaryText({ batches, items, excluded, body, dryRun, now, scanned, preExcluded = {}, withPage = false, direct = false, reviewCount = 0, onlyFailed = false }) {
   const L = [];
   const sorted = Object.entries(excluded).sort((a, b) => b[1] - a[1]);
   L.push('【B2B送信 まとめ(単一本文)】', '');
@@ -168,7 +168,12 @@ function summaryText({ batches, items, excluded, body, dryRun, now, scanned, pre
       ? '*** 御社専用ページ版(--with-page)です。--dry-run-stoc のためページは作っていません。CSVの4列目のURLは仮で、開いてもページはありません。***'
       : `御社専用ページ版(--with-page): ${items.length}社分のページを作りました(stoc_master.webdock_pages)。CSVの4列目[param1]がページのURLです。閲覧・申込は管理画面の「専用ページ」と、STOC営業管理の見込み客(/report-leads)に出ます。`);
   }
-  L.push('', `診断した会社: ${scanned}社 / 送信対象: ${items.length}社 / 送らない: ${scanned - items.length}社`, '');
+  if (onlyFailed) L.push('', '再送用です(前に送れなかった店だけでリストを作りました。N日以内に送った店と配信停止の店は、今までどおり外しています)。');
+  L.push('', `診断した会社: ${scanned}社 / 送信対象: ${items.length}社 / 送らない: ${scanned - items.length}社`);
+  // 前に送れなかった店(倉庫の送信履歴に失敗・スキップがあり成功がない店)を外した件数。外していない(0件の)営業管理経由では行を出さない
+  const failedExcluded = Number(preExcluded[require('./exclusions').REASON.whFailed]) || 0;
+  if (direct || failedExcluded) L.push(`前に送れなかったので除いた店: ${failedExcluded}件(診断前に除外)`);
+  L.push('');
   L.push('バッチ(送信ツールに読み込ませるCSV)');
   for (const b of batches) L.push(`  ${b.code} / ${b.count}社 / ${b.file}`);
   if (!batches.length) L.push('  (送信対象がありません)');
@@ -285,9 +290,11 @@ async function buildSingleFiles(opts) {
     put('要確認_freedial.csv', reviewCsvText(reviewRows));
   }
   put('本文.txt', body + '\n');
-  put('まとめ.txt', summaryText({ batches, items, excluded, body, dryRun, now, scanned: rows.length, preExcluded, withPage, direct, reviewCount: reviewRows.length }));
+  const failedExcludedN = Number(preExcluded[require('./exclusions').REASON.whFailed]) || 0;
+  put('まとめ.txt', summaryText({ batches, items, excluded, body, dryRun, now, scanned: rows.length, preExcluded, withPage, direct, reviewCount: reviewRows.length, onlyFailed: !!filter.only_failed }));
   put('result.json', JSON.stringify({ dryRun, withPage, batches, count: items.length, excluded, preExcluded,
-    ...(direct ? { direct: true, note: DIRECT_NOTE, reviewCount: reviewRows.length } : {}) }, null, 2) + '\n');
+    ...(direct ? { direct: true, note: DIRECT_NOTE, reviewCount: reviewRows.length } : {}),
+    ...(direct || failedExcludedN ? { failedExcluded: failedExcludedN } : {}), ...(filter.only_failed ? { onlyFailed: true } : {}) }, null, 2) + '\n');
   return { batches, items, excluded, files, body };
 }
 

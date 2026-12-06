@@ -11,7 +11,8 @@ const path = require('path');
 const L = require('../src/listOnly');
 const S = require('../src/stocBatch');
 const WS = require('../src/warehouseSends');
-const { buildListOnlyArgs } = require('../src/adminWarehouse');
+const { buildListOnlyArgs, buildB2bScanArgs } = require('../src/adminWarehouse');
+const EX = require('../src/exclusions');
 const { parseArgs, noScanArgsError } = require('../cli/batch-scan');
 
 let pass = 0, fail = 0;
@@ -51,8 +52,8 @@ async function run(rows, over = {}) {
   try {
     res = await L.buildListOnlyFiles({
       rows, outDir: dir, now: NOW, dryRun: !!over.dryRun, countOnly: !!over.countOnly, limit: over.limit || 0, param3ShopId: !!over.param3ShopId,
-      filter: { prefecture: '大阪府', main_category: '美容', limit: 0 },
-      preExcluded: { '倉庫の送信履歴で送信済み(日数以内)': 4 },
+      filter: { prefecture: '大阪府', main_category: '美容', limit: 0, ...(over.filter || {}) },
+      preExcluded: over.preExcluded || { '倉庫の送信履歴で送信済み(日数以内)': 4 },
       matchedByShop: over.matchedByShop || new Map([['1', 900]]),
       reviewRows: over.reviewRows || [],
       wh: {
@@ -301,6 +302,71 @@ async function run(rows, over = {}) {
     ok(buildListOnlyArgs({ pref: ['大阪府'], limit: '1000001' }, { exportDir, now }).error, '管理: 上限超え');
     ok(!buildListOnlyArgs({ pref: ['大阪府'], limit: '1000000' }, { exportDir, now }).error, '管理: 上限100万まで');
     ok(buildListOnlyArgs({ pref: ['大阪府'], main_category: 'あ'.repeat(21) }, { exportDir, now }).error, '管理: 長すぎるキーワード');
+  }
+
+  // ---- 前に送れなかった店(除外・再送用) ----
+  {
+    const FAILED = EX.REASON.whFailed;
+    const rows = [row(1), row(2), row(3)];
+    // まとめ.txt・result.json に「前に送れなかったので除いた店: N件」(上限はこの除外のあとの件数で数える。除外は上流で済んでいる)
+    const a = await run(rows, { preExcluded: { '倉庫の送信履歴で送信済み(日数以内)': 4, [FAILED]: 706 }, limit: 2 });
+    ok(!a.error, '失敗除外: エラーなし');
+    const sa = a.files['まとめ.txt'], ja = JSON.parse(a.files['result.json']);
+    ok(sa.includes('前に送れなかったので除いた店: 706件') && sa.includes(`・${FAILED}: 706社`), '失敗除外: まとめに件数(専用の行と、除外した店の一覧)');
+    eq([ja.failedExcluded, ja.onlyFailed, ja.count, ja.pickedCount, ja.cutCount], [706, false, 2, 3, 1], '失敗除外: result.json(上限は除外のあとの3社から2社)');
+    ok(!sa.includes('再送用です'), '失敗除外: 再送用の文言は出ない');
+    eq(a.calls.create[0].filter.only_failed, undefined, '失敗除外: ふだんのバッチに再送用の印は付かない');
+    // 除外がなくても 0件 と出す
+    const z = await run(rows);
+    ok(z.files['まとめ.txt'].includes('前に送れなかったので除いた店: 0件') && JSON.parse(z.files['result.json']).failedExcluded === 0, '失敗除外: 0件でも行を出す');
+    // 件数だけ(--count-only)にも出る
+    const c = await run(rows, { dryRun: true, countOnly: true, preExcluded: { [FAILED]: 706 } });
+    ok(c.files['まとめ.txt'].includes('前に送れなかったので除いた店: 706件'), '件数だけ: まとめに件数');
+    eq([JSON.parse(c.files['result.json']).failedExcluded, JSON.parse(c.files['result.json']).onlyFailed, JSON.parse(c.files['result.json']).available], [706, false, 3], '件数だけ: result.json');
+    // 再送用: バッチの記録(filter_json)に印・まとめに文言
+    const r = await run(rows, { filter: { ...WS.ONLY_FAILED_FILTER }, preExcluded: { [EX.REASON.whNotFailed]: 9000, '倉庫の送信履歴で送信済み(日数以内)': 1 } });
+    ok(!r.error, '再送用: エラーなし');
+    eq([r.calls.create[0].filter.only_failed, r.calls.create[0].filter.note], [true, '再送用(前に送れなかった店だけ)'], '再送用: バッチの記録に印(列は足さない)');
+    ok(r.files['まとめ.txt'].includes('再送用です(前に送れなかった店だけでリストを作りました') && JSON.parse(r.files['result.json']).onlyFailed === true, '再送用: まとめと result.json');
+    ok(r.files['まとめ.txt'].includes(`・${EX.REASON.whNotFailed}: 9000社`), '再送用: 前に送れなかった店ではない店の件数');
+    const rc = await run(rows, { dryRun: true, countOnly: true, filter: { ...WS.ONLY_FAILED_FILTER } });
+    ok(rc.files['まとめ.txt'].includes('再送用です') && JSON.parse(rc.files['result.json']).onlyFailed === true, '再送用の件数だけ: 文言と result.json');
+    ok(rc.files['まとめ.txt'].includes('前に送れなかった店だけを数えました。リストは作っていません') && !rc.files['まとめ.txt'].includes('リストを作りました'), '再送用の件数だけ: 「数えました」の文言・「リストを作りました」は出ない');
+    ok(c.files['まとめ.txt'].includes('送れる件数を数えました(リストは作っていません)') && !c.files['まとめ.txt'].includes('リストを作りました') && !c.files['まとめ.txt'].includes('再送用'), 'ふだんの件数だけ: 数えただけの文言');
+    ok(r.files['まとめ.txt'].includes('リストを作りました'), '再送用の送信リスト: 「リストを作りました」');
+    // 試し(dry-run)では何も書かない(createBatch を呼ばない)ので、印は付かない
+    const rd = await run(rows, { dryRun: true, filter: { ...WS.ONLY_FAILED_FILTER } });
+    eq(rd.calls.create.length, 0, '再送用の試し: 倉庫に書かない');
+    // 再送用でない出力は、ふだんと同じ(param3 の比較と同様、他の行は変わらない)
+    ok(!z.files['まとめ.txt'].includes('再送用'), '再送用でなければ文言は出ない');
+
+    // CLI
+    const pf = parseArgs(['--source', 'warehouse', '--direct', '--no-scan', '--only-failed']);
+    eq([pf.onlyFailed, noScanArgsError(pf)], [true, null], 'CLI: --direct --no-scan --only-failed は通る');
+    eq(noScanArgsError(parseArgs(['--source', 'warehouse', '--direct', '--only-failed'])), null, 'CLI: 診断あり(--direct だけ)でも通る');
+    eq(noScanArgsError(parseArgs(['--source', 'warehouse', '--direct', '--no-scan', '--count-only', '--only-failed'])), null, 'CLI: --count-only にも付けられる');
+    ok(noScanArgsError(parseArgs(['--source', 'warehouse', '--only-failed'])), 'CLI: --direct なし(営業管理経由)は拒否');
+    ok(noScanArgsError(parseArgs(['--only-failed'])), 'CLI: 単独は拒否');
+    eq(parseArgs(['--source', 'warehouse', '--direct', '--no-scan']).onlyFailed, undefined, 'CLI: 付けなければ今までどおり');
+
+    // 管理画面の引数(build〜Args)
+    const exportDir = '/x/exports';
+    const lo = buildListOnlyArgs({ pref: ['大阪府'], only_failed: '1' }, { exportDir, now: NOW });
+    ok(lo.args.includes('--only-failed') && lo.onlyFailed === true && !lo.args.includes('--dry-run'), '管理: 送信リスト: チェックで --only-failed');
+    ok(lo.args.indexOf('--only-failed') > lo.args.indexOf('--no-scan'), '管理: --only-failed は --direct --no-scan のあと');
+    const lc = buildListOnlyArgs({ pref: ['大阪府'], only_failed: '1' }, { exportDir, now: NOW, dryRun: true });
+    ok(lc.args.includes('--only-failed') && lc.args.includes('--count-only') && lc.onlyFailed === true, '管理: 件数を数える: チェックで --only-failed も付く');
+    const ln = buildListOnlyArgs({ pref: ['大阪府'] }, { exportDir, now: NOW });
+    ok(!ln.args.includes('--only-failed') && !('onlyFailed' in ln), '管理: チェックなしなら付かない(既定)');
+    for (const v of ['', '0', 'no']) ok(!buildListOnlyArgs({ pref: ['大阪府'], only_failed: v }, { exportDir, now: NOW }).args.includes('--only-failed'), `管理: only_failed=「${v}」は付かない`);
+    eq(parseArgs(lo.args.slice(1)).onlyFailed, true, '管理: 作った引数を CLI が読める');
+    const bd = buildB2bScanArgs({ pref: ['大阪府'], send_mode: 'direct', only_failed: '1' }, { exportDir, now: NOW });
+    ok(bd.args.includes('--only-failed') && bd.args.includes('--direct') && bd.onlyFailed === true && !bd.error, '管理: 診断(倉庫から直接): チェックで --only-failed');
+    eq(parseArgs(bd.args.slice(1)).onlyFailed, true, '管理: 診断の引数を CLI が読める');
+    ok(buildB2bScanArgs({ pref: ['大阪府'], send_mode: 'stoc', only_failed: '1' }, { exportDir, now: NOW }).error, '管理: 診断(営業管理経由): 再送用は止める(黙って全店に送らない)');
+    const bn = buildB2bScanArgs({ pref: ['大阪府'], send_mode: 'direct' }, { exportDir, now: NOW });
+    ok(!bn.args.includes('--only-failed') && !('onlyFailed' in bn), '管理: 診断: チェックなしなら付かない');
+    eq(buildB2bScanArgs({ pref: ['大阪府'] }, { exportDir, now: NOW }).args, buildB2bScanArgs({ pref: ['大阪府'], only_failed: '' }, { exportDir, now: NOW }).args, '管理: 営業管理経由の引数は今までどおり');
   }
 
   // ---- --no-scan の引数検査 ----
