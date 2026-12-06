@@ -511,6 +511,13 @@ function multipart(fields, files) {
       }
       await post({ action: 'scan', send_mode: 'direct' });
       ok(!last().args.includes('--only-failed'), '再送用: 診断: チェックなしなら付かない');
+      // 画面の復元はサーバーの判定(isChecked: '1'・'on'・'true'だけ真)と同じ。'0'・'false' では checked にしない
+      for (const [v, want] of [['0', false], ['false', false], ['', false], ['1', true], ['on', true], ['true', true]]) {
+        await post({ action: 'listcount', only_failed: v });
+        const jid = ctx.jobs.started.length;
+        const rp = await (await ctx.req(BASE + '/export?from=' + jid, { headers: { cookie } })).text();
+        eq(/name="only_failed"[^>]*checked/.test(rp), want, `再送用: 保存された only_failed=「${v}」の復元(checked=${want})`);
+      }
       // 作業画面: 再送用の注意と、除いた件数(件数を数える)
       const cj = await post({ action: 'listcount', only_failed: '1' });
       eq(cj.status, 303, '再送用: 件数を数える開始');

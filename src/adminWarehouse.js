@@ -938,7 +938,7 @@ function registerAdminWarehouse(app, deps = {}) {
     return r;
   }
   const exportPage = (req, res, extra = {}, status = 200) => page(req, res, 'export', {
-    nav: 'export', prefectures: PREFECTURES, industryGroups: INDUSTRY_GROUPS, exports: listExports(), groupDirs: listGroupDirs(), form: {}, phoneForm: null, ...extra,
+    nav: 'export', prefectures: PREFECTURES, industryGroups: INDUSTRY_GROUPS, exports: listExports(), groupDirs: listGroupDirs(), form: {}, phoneForm: null, isChecked, ...extra,
   }, status);
   router.get('/export', wrap((req, res) => {
     // ?reset=1 は初期状態。?from=<作業ID> はその作業の条件。何も無ければ最後に使った条件(「戻る」対策。サーバー側で埋める)
