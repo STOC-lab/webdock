@@ -39,9 +39,10 @@
   <div class="adm-warn">数えただけです(記録していません)。送るときは『送信リストだけ作る』を押してください</div>
   <% } else { %>
   <h3>送信用ファイル(全社共通の本文・1つの宛先CSV)</h3>
+  <% if (singleView.onlyFailed) { %><div class="adm-warn"><strong>再送用です</strong> 前に送れなかった店だけでリストを作っています(ふだんのリストには入らない店です)。</div><% } %>
+  <p class="adm-help">前に送れなかったので除いた店: <%= singleView.failedExcluded %>件</p>
   <% if (singleView.listOnly) { %>
   <div class="adm-help">送り方: <strong>診断なし・倉庫から直接</strong>(専用ページなし。送信用CSVの3列目は空欄で、本文は送信ツール側で決めます)。営業管理には登録していません。送信結果は毎時自動で倉庫に取り込まれます。</div>
-  <% if (singleView.onlyFailed) { %><div class="adm-warn"><strong>再送用です</strong> 前に送れなかった店だけでリストを作っています(ふだんのリストには入らない店です)。</div><% } %>
   <% if (singleView.param3ShopId) { %><div class="adm-warn"><strong>[param3]: 店ID(本文のURLに &amp;id=[param3] を付けてください)</strong> 6列目には評価・口コミの代わりに w123 のような店IDが入っています。</div><% } %>
   <% if (singleView.dryRun) { %><div class="adm-warn">試し(--dry-run)です。倉庫の送信履歴に何も書いていません。バッチコードは仮です。</div>
   <% } else { %><div class="adm-help">倉庫の送信履歴に記録したバッチコード:</div>

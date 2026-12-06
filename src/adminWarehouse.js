@@ -375,6 +375,8 @@ function buildPhoneListArgs(body, { exportDir, now }) {
  * 県を選ぶか、「全国」を明示するか、どちらか一方(何も選ばないまま全国で動かさない)。
  */
 function buildStocSentScanArgs(body, { exportDir, now }) {
+  // 再送用(前に送れなかった店だけ)は倉庫から直接のときだけ。直接のPOSTで届いても、黙って無視せず止める
+  if (isChecked(body.only_failed)) return { error: '「前に送れなかった店だけを送る(再送用)」は、工場・建設用の「倉庫から直接」のときだけ使えます(送信成功済みの店では使えません)。' };
   const prefs = toList(body.pref).filter((p, i, a) => a.indexOf(p) === i);
   const nationwide = !!body.nationwide;
   if (prefs.length && nationwide) return { error: '都道府県を選ぶか「全国」にするか、どちらか一方にしてください。' };

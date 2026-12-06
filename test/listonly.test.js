@@ -331,6 +331,9 @@ async function run(rows, over = {}) {
     ok(r.files['まとめ.txt'].includes(`・${EX.REASON.whNotFailed}: 9000社`), '再送用: 前に送れなかった店ではない店の件数');
     const rc = await run(rows, { dryRun: true, countOnly: true, filter: { ...WS.ONLY_FAILED_FILTER } });
     ok(rc.files['まとめ.txt'].includes('再送用です') && JSON.parse(rc.files['result.json']).onlyFailed === true, '再送用の件数だけ: 文言と result.json');
+    ok(rc.files['まとめ.txt'].includes('前に送れなかった店だけを数えました。リストは作っていません') && !rc.files['まとめ.txt'].includes('リストを作りました'), '再送用の件数だけ: 「数えました」の文言・「リストを作りました」は出ない');
+    ok(c.files['まとめ.txt'].includes('送れる件数を数えました(リストは作っていません)') && !c.files['まとめ.txt'].includes('リストを作りました') && !c.files['まとめ.txt'].includes('再送用'), 'ふだんの件数だけ: 数えただけの文言');
+    ok(r.files['まとめ.txt'].includes('リストを作りました'), '再送用の送信リスト: 「リストを作りました」');
     // 試し(dry-run)では何も書かない(createBatch を呼ばない)ので、印は付かない
     const rd = await run(rows, { dryRun: true, filter: { ...WS.ONLY_FAILED_FILTER } });
     eq(rd.calls.create.length, 0, '再送用の試し: 倉庫に書かない');

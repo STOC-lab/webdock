@@ -15,6 +15,7 @@ const { domainOfUrl } = require('./outreachGroups');
 const AUDIENCE = 'お客様'; // 送信ツールの [param2]
 /** 「前に送れなかったので除いた店」の件数(まとめ・result.json 用)。再送用(--only-failed)のときは除かないので 0 */
 const failedExcludedOf = (preExcluded) => Number((preExcluded || {})[EX.REASON.whFailed]) || 0;
+const ONLY_FAILED_COUNT_LINE = '再送用です(前に送れなかった店だけを数えました。リストは作っていません。N日以内に送った店と配信停止の店は、今までどおり外しています)。';
 const ONLY_FAILED_LINE = '再送用です(前に送れなかった店だけでリストを作りました。N日以内に送った店と配信停止の店は、今までどおり外しています)。';
 const NOTE = '診断なし・倉庫から直接。営業管理には登録していません。送信結果は毎時自動で倉庫に取り込まれます';
 
@@ -59,7 +60,8 @@ function countByPref(candidates) {
 function countSummaryText({ excluded, now, preExcluded = {}, loaded = 0, limit = 0, pickedCount = 0, byPref = {}, onlyFailed = false }) {
   const L = ['【送れる件数を数えただけ(記録していません・送信用CSVも作っていません) まとめ】', ''];
   L.push('送信リストだけ作ると同じ条件で数えました。倉庫の送信履歴には何も書いていません。送るときは『送信リストだけ作る』を押してください。', '');
-  if (onlyFailed) L.push(ONLY_FAILED_LINE);
+  L.push('送れる件数を数えました(リストは作っていません)。');
+  if (onlyFailed) L.push(ONLY_FAILED_COUNT_LINE);
   L.push(`候補にした店: ${loaded}社 / 送れる店(上限で区切る前): ${pickedCount}社`);
   L.push(`前に送れなかったので除いた店: ${failedExcludedOf(preExcluded)}件`);
   if (limit > 0) L.push(`上限件数: ${limit}社(送れる店の数は、上限で区切る前のものです)`);

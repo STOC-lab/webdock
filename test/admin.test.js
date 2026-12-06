@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const express = require('express');
-const { registerAdminWarehouse, buildPromoteArgs, buildB2bScanArgs, buildListOnlyArgs, sanitizeFileName, extractZip, clientIp } = require('../src/adminWarehouse');
+const { registerAdminWarehouse, buildPromoteArgs, buildB2bScanArgs, buildStocSentScanArgs, buildListOnlyArgs, sanitizeFileName, extractZip, clientIp } = require('../src/adminWarehouse');
 const { createJobRunner } = require('../src/adminJobs');
 
 let pass = 0, fail = 0;
@@ -498,6 +498,13 @@ function multipart(fields, files) {
       const n = ctx.jobs.started.length;
       const st = await post({ action: 'scan', send_mode: 'stoc', only_failed: '1' });
       eq([st.status, ctx.jobs.started.length], [400, n], '再送用: 診断(営業管理経由)は止める(jobは始まらない)');
+      const n2 = ctx.jobs.started.length;
+      const ss = await post({ action: 'scan', preset: 'stocsent', nationwide: '1', pref: [], only_failed: '1' });
+      eq([ss.status, ctx.jobs.started.length], [400, n2], '再送用: 送信成功済みの店(stocsent)は止める(jobは始まらない)');
+      ok(buildStocSentScanArgs({ nationwide: '1', only_failed: '1' }, { exportDir, now: NOW }).error, '再送用: buildStocSentScanArgs はエラーを返す');
+      const ss0 = await post({ action: 'scan', preset: 'stocsent', nationwide: '1', pref: [] });
+      eq([ss0.status, ctx.jobs.started.length], [303, n2 + 1], '送信成功済みの店: チェックなしなら今までどおり始まる');
+      ok(!last().args.includes('--only-failed'), '送信成功済みの店: 引数に --only-failed は付かない');
       for (const act of ['listonly', 'listcount']) {
         await post({ action: act });
         ok(!last().args.includes('--only-failed') && !last().meta.onlyFailed && !last().title.includes('再送用'), `再送用: チェックなしなら付かない(${act})`);
@@ -516,6 +523,20 @@ function multipart(fields, files) {
       fs.writeFileSync(path.join(cd, 'result.json'), JSON.stringify({ dryRun: true, listOnly: true, countOnly: true, failedExcluded: 706, count: 5, limit: 0, available: 5, byPref: [['大阪府', 5]], batches: [] }));
       const jp2 = await (await ctx.req(BASE + '/jobs/' + ctx.jobs.started.length, { headers: { cookie } })).text();
       ok(jp2.includes('前に送れなかったので除いた店: 706件') && !jp2.includes('再送用です'), 'ふだん: 除いた件数を出す・再送用の注意は出ない');
+      // 送信リストを作ったとき(送信リストだけ作る・診断あり)の結果画面にも出す
+      for (const [act, extra, label] of [['listonly', {}, '送信リストだけ作る'], ['scan', { send_mode: 'direct' }, '診断あり']]) {
+        for (const of of [true, false]) {
+          await post({ action: act, ...extra, ...(of ? { only_failed: '1' } : {}) });
+          const sp2 = last();
+          const d2 = path.join(ctx.exportDir, sp2.meta.singleDir);
+          fs.mkdirSync(d2, { recursive: true });
+          fs.writeFileSync(path.join(d2, 'result.json'), JSON.stringify({ dryRun: false, direct: true, listOnly: act === 'listonly', ...(of ? { onlyFailed: true } : {}), failedExcluded: 706, count: 1, batches: [] }));
+          const h = await (await ctx.req(BASE + '/jobs/' + ctx.jobs.started.length, { headers: { cookie } })).text();
+          ok(h.includes('前に送れなかったので除いた店: 706件'), `${label}: 結果画面に除いた件数(再送用=${of})`);
+          eq(h.includes('再送用です'), of, `${label}: 再送用の注意は再送用のときだけ(再送用=${of})`);
+          fs.rmSync(d2, { recursive: true, force: true }); // 後続のテストが同じ秒のフォルダ名を使うので片付ける
+        }
+      }
     }
 
     // 送れる件数を数える(記録しない)
