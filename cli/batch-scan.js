@@ -461,6 +461,7 @@ function parseArgs(argv) {
     else if (k === '--direct') a.direct = true;
     else if (k === '--no-scan') a.noScan = true;
     else if (k === '--param3-shop-id') a.param3ShopId = true; // お店発見伝用: [param3] に店IDを入れる(送信リストだけ作るときだけ)
+    else if (k === '--only-failed') a.onlyFailed = true; // 再送用: 前に送れなかった店だけでリストを作る(--direct のときだけ)
     else if (k === '--min-days-since-sent-wh') a.minDaysSinceSentWh = parseInt(argv[++i], 10);
     else if (k === '--dry-run') a.dryRun = true;
     else if (k === '--count-only') { a.countOnly = true; a.dryRun = true; } // 件数だけ数える(送信用CSVも作らず、倉庫にも書かない)
@@ -483,6 +484,7 @@ function noScanArgsError(a) {
   if (a.noScan && !a.direct) return '--no-scan は --direct と一緒のときだけ使えます。';
   if (a.countOnly && !(a.direct && a.noScan)) return '--count-only は --direct --no-scan と一緒のときだけ使えます。';
   if (a.param3ShopId && !(a.direct && a.noScan)) return '--param3-shop-id は --direct --no-scan(送信リストだけ作る)と一緒のときだけ使えます。';
+  if (a.onlyFailed && !a.direct) return '--only-failed は --direct(倉庫から直接)と一緒のときだけ使えます。';
   return null;
 }
 
@@ -510,6 +512,7 @@ async function main() {
       + '        営業管理の送信成功済みの店から: --source stoc-sent --template b2b --single-out dir (--prefecture 兵庫県,大阪府 | --nationwide) [--category-like a,b] [--exclude-category-like 病院] [--min-days-since-sent 14] [--limit N]\n'
       + '        倉庫から直接(営業管理に入れない): --source warehouse --template b2b --single-out dir --direct --prefecture 大阪府,京都府 [--min-days-since-sent-wh 30] [--dry-run] [--limit N]\n'
       + '        診断なしで送信リストだけ(倉庫から直接。無料掲載の案内など): 上の倉庫から直接に --no-scan を付ける(--direct 必須。専用ページは作らない)\n'
+      + '        再送用(倉庫から直接のときだけ): --only-failed を足すと、前に送れなかった店(送信履歴に失敗・スキップがあり成功がない店)だけでリストを作る。付けないときは、前に送れなかった店は外す\n'
       + '        お店発見伝用(送信リストだけ作るときだけ): --no-scan に --param3-shop-id を足すと、[param3] に評価・口コミの代わりに店ID(w123)が入る');
     process.exit(2);
   }
@@ -567,6 +570,9 @@ async function main() {
       const days = a.minDaysSinceSentWh === undefined ? WS.DEFAULT_MIN_DAYS_WH : a.minDaysSinceSentWh;
       ctx.whResendShopSet = await WS.loadWarehouseResendShopSet(stocPool, days);
       ctx.whOptOutShopSet = await WS.loadOptOutShopSet(stocPool);
+      // 前に送れなかった店: ふだんは外す。--only-failed(再送用)のときは、その店だけを残す(日数・配信停止の除外は今までどおり)
+      const failedShops = await WS.loadWarehouseFailedShopSet(stocPool);
+      if (a.onlyFailed) ctx.onlyFailedShopSet = failedShops; else ctx.whFailedShopSet = failedShops;
       const pre = EX.applyPreScanExclusions(loaded.rows, ctx); // この ctx には resendSet / optOutSet を入れない(営業管理の店IDでの除外は、一致した店IDで⑥〜⑦で行う)
       Object.assign(preExcluded, pre.counts);
       const db = stocDbName();
@@ -594,6 +600,7 @@ async function main() {
         const WS = require('../src/warehouseSends');
         ctx.whResendStocSet = await WS.loadWarehouseResendStocSet(stocPool, a.minDaysSinceSentWh === undefined ? WS.DEFAULT_MIN_DAYS_WH : a.minDaysSinceSentWh);
         ctx.whOptOutStocSet = await WS.loadWarehouseOptOutStocSet(stocPool);
+        ctx.whFailedStocSet = await WS.loadWarehouseFailedStocSet(stocPool); // 前に送れなかった店(営業管理の店ID)も外す
       }
       const sel = selectForScan(loaded.rows, ctx, a.limit);
       rows = sel.rows;
@@ -608,7 +615,7 @@ async function main() {
       const dry = !!a.dryRun;
       const res = await require('../src/listOnly').buildListOnlyFiles({
         rows, outDir: a.singleOut, now: new Date(), dryRun: dry, countOnly: !!a.countOnly, limit: a.limit || 0, param3ShopId: !!a.param3ShopId && !a.countOnly,
-        filter: { prefecture: a.prefecture || '', main_category: a.mainCategory || '', exclude_large: !!a.excludeLarge, small_only: !!a.smallOnly, form_found: !!a.formFound, limit: a.limit || 0, min_days_since_sent_wh: directInfo.days },
+        filter: { prefecture: a.prefecture || '', main_category: a.mainCategory || '', exclude_large: !!a.excludeLarge, small_only: !!a.smallOnly, form_found: !!a.formFound, limit: a.limit || 0, min_days_since_sent_wh: directInfo.days, ...(a.onlyFailed ? require('../src/warehouseSends').ONLY_FAILED_FILTER : {}) },
         preExcluded, matchedByShop: directInfo.matchedByShop, reviewRows: directInfo.reviewRows,
         wh: { fetchShops: (ids) => WS.fetchWarehouseShops(stocPool, ids), createBatch: (o) => WS.createBatch(stocPool, o) },
       });
@@ -652,7 +659,7 @@ async function main() {
         userId: /^\d+$/.test(uid || '') ? Number(uid) : null, memoDate: new Date(now.getTime() + 9 * 3600e3).toISOString().slice(0, 10),
         filter: { prefecture: a.prefecture || '', main_category: a.mainCategory || '', exclude_large: !!a.excludeLarge, small_only: !!a.smallOnly, form_found: !!a.formFound, limit: a.limit || 0,
           ...(fromStoc ? { input: 'stoc-sent', nationwide: !!a.nationwide, category_like: a.categoryLike || '', exclude_category_like: a.excludeCategoryLike || '', min_days_since_sent: a.minDaysSinceSent === undefined ? 14 : a.minDaysSinceSent } : {}),
-          ...(a.direct ? { min_days_since_sent_wh: directInfo.days } : {}) },
+          ...(a.direct ? { min_days_since_sent_wh: directInfo.days, ...(a.onlyFailed ? WS.ONLY_FAILED_FILTER : {}) } : {}) },
         preExcluded,
         ...(a.direct ? {
           direct: true, matchedByShop: directInfo.matchedByShop, reviewRows: directInfo.reviewRows,

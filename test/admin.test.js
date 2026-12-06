@@ -320,7 +320,7 @@ function multipart(fields, files) {
         const g0 = await (await fresh.req(BASE + '/export', { headers: { cookie: ck } })).text();
         ok(!g0.includes('前回の条件を入れています') && /value="factory" checked/.test(g0), '保存前: 初期状態・注記なし');
         eq((await fresh.req(BASE + '/export?from=1', { headers: { cookie: ck } })).status, 200, '作業が無いときの ?from= もエラーにならない');
-        const cond = { pref: ['大阪府', '京都府'], preset: 'b2b', size: 'exclude_large', action: 'listcount', industry_group: ['beauty', 'food'], main_category: '歯科、整体', limit: '1234', send_mode: 'direct', direct_days: '45', param_shop_id: '1', _csrf: cs };
+        const cond = { pref: ['大阪府', '京都府'], preset: 'b2b', size: 'exclude_large', action: 'listcount', industry_group: ['beauty', 'food'], main_category: '歯科、整体', limit: '1234', send_mode: 'direct', direct_days: '45', param_shop_id: '1', only_failed: '1', _csrf: cs };
         const pr = await fresh.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie: ck }, body: form(cond) });
         eq(pr.status, 303, '条件つきで作業開始');
         const saved = fresh.jobs.started[0].form;
@@ -334,6 +334,7 @@ function multipart(fields, files) {
           ok(/>歯科、整体<\/textarea>/.test(h), m + ': 追加キーワード');
           ok(/value="1234"/.test(h) && /value="45"/.test(h) && /name="send_mode" value="direct" checked/.test(h) && /name="size" value="exclude_large" checked/.test(h), m + ': 上限・日数・送り方・規模');
           ok(/name="param_shop_id" value="1" checked/.test(h), m + ': お店発見伝用のチェック');
+          ok(/name="only_failed" value="1" checked/.test(h), m + ': 前に送れなかった店だけを送る(再送用)のチェック');
         };
         const hf = await (await fresh.req(BASE + '/export?from=1', { headers: { cookie: ck } })).text();
         chk(hf, '?from=');
@@ -342,7 +343,7 @@ function multipart(fields, files) {
         chk(hl, '前回条件');
         ok(hl.includes('前回の条件を入れています') && hl.includes('/export?reset=1'), '前回条件の注記と初期化リンク');
         const hr = await (await fresh.req(BASE + '/export?reset=1', { headers: { cookie: ck } })).text();
-        ok(!/name="param_shop_id"[^>]*checked/.test(hr) && /value="factory" checked/.test(hr) && !/value="beauty" checked/.test(hr) && !/name="pref" value="大阪府" checked/.test(hr) && !hr.includes('前回の条件を入れています'), 'reset=1: 初期状態');
+        ok(!/name="param_shop_id"[^>]*checked/.test(hr) && !/name="only_failed"[^>]*checked/.test(hr) && /value="factory" checked/.test(hr) && !/value="beauty" checked/.test(hr) && !/name="pref" value="大阪府" checked/.test(hr) && !hr.includes('前回の条件を入れています'), 'reset=1: 初期状態');
         const hx = await fresh.req(BASE + '/export?from=999', { headers: { cookie: ck } });
         const hxt = await hx.text();
         ok(hx.status === 200 && /value="factory" checked/.test(hxt) && !hxt.includes('の条件を入れています'), '存在しないジョブID: 初期状態');
@@ -478,6 +479,43 @@ function multipart(fields, files) {
       ok(!last().args.includes('--param3-shop-id'), 'お店発見伝用: CSVを作るでは付かない');
       await post({ action: 'scan', param_shop_id: '1' });
       ok(!last().args.includes('--param3-shop-id'), 'お店発見伝用: 診断して文面も作るでは付かない');
+    }
+
+    // 前に送れなかった店だけを送る(再送用)
+    {
+      const page = await (await ctx.req(BASE + '/export', { headers: { cookie } })).text();
+      ok(page.includes('name="only_failed"') && page.includes('前に送れなかった店だけを送る(再送用)') && page.includes('ふだんはチェックしません。前に送れなかった店はふだんのリストには入りません'), '画面: 再送用のチェックと説明');
+      ok(!/name="only_failed"[^>]*checked/.test(page), '画面: 初期はチェックなし');
+      const post = (o) => ctx.req(BASE + '/export', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ preset: 'b2b', _csrf: csrf, pref: ['大阪府'], ...o }) });
+      const last = () => ctx.jobs.started[ctx.jobs.started.length - 1];
+      await post({ action: 'listonly', only_failed: '1' });
+      ok(last().args.includes('--only-failed') && last().meta.onlyFailed === true && last().title.includes('再送用'), '再送用: 送信リストだけ作る: --only-failed が付く');
+      eq(last().form.only_failed, '1', '再送用: 条件の保存(戻るでも消えない)に含まれる');
+      await post({ action: 'listcount', only_failed: '1' });
+      ok(last().args.includes('--only-failed') && last().args.includes('--count-only') && last().meta.onlyFailed === true, '再送用: 件数を数える: --only-failed が付く');
+      await post({ action: 'scan', send_mode: 'direct', only_failed: '1' });
+      ok(last().args.includes('--only-failed') && last().args.includes('--direct') && last().meta.onlyFailed === true, '再送用: 診断(倉庫から直接): --only-failed が付く');
+      const n = ctx.jobs.started.length;
+      const st = await post({ action: 'scan', send_mode: 'stoc', only_failed: '1' });
+      eq([st.status, ctx.jobs.started.length], [400, n], '再送用: 診断(営業管理経由)は止める(jobは始まらない)');
+      for (const act of ['listonly', 'listcount']) {
+        await post({ action: act });
+        ok(!last().args.includes('--only-failed') && !last().meta.onlyFailed && !last().title.includes('再送用'), `再送用: チェックなしなら付かない(${act})`);
+      }
+      await post({ action: 'scan', send_mode: 'direct' });
+      ok(!last().args.includes('--only-failed'), '再送用: 診断: チェックなしなら付かない');
+      // 作業画面: 再送用の注意と、除いた件数(件数を数える)
+      const cj = await post({ action: 'listcount', only_failed: '1' });
+      eq(cj.status, 303, '再送用: 件数を数える開始');
+      const sp = last();
+      const cd = path.join(ctx.exportDir, sp.meta.singleDir);
+      fs.mkdirSync(cd, { recursive: true });
+      fs.writeFileSync(path.join(cd, 'result.json'), JSON.stringify({ dryRun: true, listOnly: true, countOnly: true, onlyFailed: true, failedExcluded: 0, count: 5, limit: 0, available: 5, byPref: [['大阪府', 5]], batches: [] }));
+      const jp = await (await ctx.req(BASE + '/jobs/' + ctx.jobs.started.length, { headers: { cookie } })).text();
+      ok(jp.includes('再送用です(前に送れなかった店だけを数えています)') && jp.includes('前に送れなかったので除いた店: 0件'), '再送用: 件数の作業画面');
+      fs.writeFileSync(path.join(cd, 'result.json'), JSON.stringify({ dryRun: true, listOnly: true, countOnly: true, failedExcluded: 706, count: 5, limit: 0, available: 5, byPref: [['大阪府', 5]], batches: [] }));
+      const jp2 = await (await ctx.req(BASE + '/jobs/' + ctx.jobs.started.length, { headers: { cookie } })).text();
+      ok(jp2.includes('前に送れなかったので除いた店: 706件') && !jp2.includes('再送用です'), 'ふだん: 除いた件数を出す・再送用の注意は出ない');
     }
 
     // 送れる件数を数える(記録しない)

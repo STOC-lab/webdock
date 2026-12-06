@@ -30,6 +30,8 @@
   <% if (job.meta && job.meta.countOnly) { %>
   <h3>送れる件数(都道府県ごと・上限で区切る前)</h3>
   <p><strong>合計 <%= singleView.available %>社</strong><% if (singleView.limit) { %>(上限件数 <%= singleView.limit %>社を入れても、ここは区切る前の数です)<% } %></p>
+  <% if (singleView.onlyFailed) { %><p class="adm-help">再送用です(前に送れなかった店だけを数えています)。</p><% } %>
+  <p class="adm-help">前に送れなかったので除いた店: <%= singleView.failedExcluded %>件</p>
   <table class="adm-table"><thead><tr><th>都道府県</th><th>送れる件数</th></tr></thead><tbody>
     <% singleView.byPref.forEach(function (b) { %><tr><td><%= b.pref %></td><td><%= b.n %></td></tr><% }) %>
     <% if (!singleView.byPref.length) { %><tr><td colspan="2">(送れる店がありません)</td></tr><% } %>
@@ -39,6 +41,7 @@
   <h3>送信用ファイル(全社共通の本文・1つの宛先CSV)</h3>
   <% if (singleView.listOnly) { %>
   <div class="adm-help">送り方: <strong>診断なし・倉庫から直接</strong>(専用ページなし。送信用CSVの3列目は空欄で、本文は送信ツール側で決めます)。営業管理には登録していません。送信結果は毎時自動で倉庫に取り込まれます。</div>
+  <% if (singleView.onlyFailed) { %><div class="adm-warn"><strong>再送用です</strong> 前に送れなかった店だけでリストを作っています(ふだんのリストには入らない店です)。</div><% } %>
   <% if (singleView.param3ShopId) { %><div class="adm-warn"><strong>[param3]: 店ID(本文のURLに &amp;id=[param3] を付けてください)</strong> 6列目には評価・口コミの代わりに w123 のような店IDが入っています。</div><% } %>
   <% if (singleView.dryRun) { %><div class="adm-warn">試し(--dry-run)です。倉庫の送信履歴に何も書いていません。バッチコードは仮です。</div>
   <% } else { %><div class="adm-help">倉庫の送信履歴に記録したバッチコード:</div>

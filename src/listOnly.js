@@ -8,10 +8,14 @@ const fs = require('fs');
 const path = require('path');
 const S = require('./stocBatch');
 const WS = require('./warehouseSends');
+const EX = require('./exclusions');
 const { SENDER_HEADER, senderRow, csvLine, reviewCsvText } = require('./outreachSingle');
 const { domainOfUrl } = require('./outreachGroups');
 
 const AUDIENCE = 'お客様'; // 送信ツールの [param2]
+/** 「前に送れなかったので除いた店」の件数(まとめ・result.json 用)。再送用(--only-failed)のときは除かないので 0 */
+const failedExcludedOf = (preExcluded) => Number((preExcluded || {})[EX.REASON.whFailed]) || 0;
+const ONLY_FAILED_LINE = '再送用です(前に送れなかった店だけでリストを作りました。N日以内に送った店と配信停止の店は、今までどおり外しています)。';
 const NOTE = '診断なし・倉庫から直接。営業管理には登録していません。送信結果は毎時自動で倉庫に取り込まれます';
 
 /**
@@ -52,10 +56,12 @@ function countByPref(candidates) {
 }
 
 /** 件数を数えただけのときのまとめ(送信用CSVは作っていない) */
-function countSummaryText({ excluded, now, preExcluded = {}, loaded = 0, limit = 0, pickedCount = 0, byPref = {} }) {
+function countSummaryText({ excluded, now, preExcluded = {}, loaded = 0, limit = 0, pickedCount = 0, byPref = {}, onlyFailed = false }) {
   const L = ['【送れる件数を数えただけ(記録していません・送信用CSVも作っていません) まとめ】', ''];
   L.push('送信リストだけ作ると同じ条件で数えました。倉庫の送信履歴には何も書いていません。送るときは『送信リストだけ作る』を押してください。', '');
+  if (onlyFailed) L.push(ONLY_FAILED_LINE);
   L.push(`候補にした店: ${loaded}社 / 送れる店(上限で区切る前): ${pickedCount}社`);
+  L.push(`前に送れなかったので除いた店: ${failedExcludedOf(preExcluded)}件`);
   if (limit > 0) L.push(`上限件数: ${limit}社(送れる店の数は、上限で区切る前のものです)`);
   L.push('', `都道府県ごとの送れる件数(上限で区切る前) 合計 ${pickedCount}社`);
   for (const [p, n] of Object.entries(byPref)) L.push(`  ・${p}: ${n}社`);
@@ -78,15 +84,17 @@ function shopIdParam3(shopId) {
   return /^\d{1,12}$/.test(s) && Number(s) > 0 ? 'w' + String(Number(s)) : '';
 }
 
-function summaryText({ batches, items, excluded, dryRun, now, preExcluded = {}, reviewCount = 0, loaded = 0, limit = 0, pickedCount = 0, cutCount = 0, byPref = {}, param3ShopId = false, param3Blank = 0 }) {
+function summaryText({ batches, items, excluded, dryRun, now, preExcluded = {}, reviewCount = 0, loaded = 0, limit = 0, pickedCount = 0, cutCount = 0, byPref = {}, param3ShopId = false, param3Blank = 0, onlyFailed = false }) {
   const L = [];
   L.push('【送信リストだけ作る(診断なし・倉庫から直接) まとめ】', '');
   L.push(dryRun
     ? `*** 試し(--dry-run) ***  倉庫の送信履歴に何も書いていません。バッチコードは仮です。${NOTE}。`
     : `${NOTE}。倉庫の送信履歴(stoc_master.webdock_sends)には、結果の取り込みまで「送信前(pending)」として記録しました。`);
   L.push('WEBドックの診断も御社専用ページも作っていません。本文は送信ツール側で決めた固定の文面です(このCSVの3列目は空欄)。', '');
+  if (onlyFailed) L.push(ONLY_FAILED_LINE, '');
   // 上限で区切った分は「送らない理由」ではなく、今回は選ばなかっただけ(記録もしていない)なので、送らない店には数えない
   L.push(`候補にした店: ${loaded}社 / 送信対象: ${items.length}社 / 送らない: ${loaded - items.length - cutCount}社`);
+  L.push(`前に送れなかったので除いた店: ${failedExcludedOf(preExcluded)}件`);
   if (limit > 0) {
     L.push(`上限件数: ${limit}社(画像認証・営業お断り・URL重複などを外したあとで数えています)`);
     L.push(`選んだ店: ${loaded}社 → 送れない店を外して ${pickedCount}社 → 上限 ${limit}社で区切って 送信対象 ${items.length}社` + (cutCount ? `(区切りで外れた ${cutCount}社は今回は送らず、送信履歴にも記録していません)` : ''));
@@ -128,6 +136,8 @@ function summaryText({ batches, items, excluded, dryRun, now, preExcluded = {}, 
  */
 async function buildListOnlyFiles(opts) {
   const { rows, outDir, now = new Date(), dryRun = false, filter = {}, preExcluded = {}, matchedByShop, reviewRows = [], wh } = opts;
+  const onlyFailed = !!filter.only_failed; // 再送用(前に送れなかった店だけ)
+  const failedExcluded = failedExcludedOf(preExcluded);
   const limit = opts.limit > 0 ? opts.limit : 0; // 上限件数。送れない店を外したあとで数える(0なら上限なし)
   if (!wh && !opts.countOnly) throw new Error('倉庫の店と送信履歴の読み書き(wh)が必要です');
   fs.mkdirSync(outDir, { recursive: true });
@@ -143,8 +153,8 @@ async function buildListOnlyFiles(opts) {
     const put0 = (name, text) => { fs.writeFileSync(path.join(outDir, name), text); files.push(name); };
     const pc = picked.candidates.length;
     const bp = countByPref(picked.candidates);
-    put0('まとめ.txt', countSummaryText({ excluded, now, preExcluded, loaded: rows.length, limit, pickedCount: pc, byPref: bp }));
-    put0('result.json', JSON.stringify({ dryRun: true, countOnly: true, withPage: false, direct: true, listOnly: true, note: '件数を数えただけです(記録していません)', batches: [], count: limit > 0 ? Math.min(limit, pc) : pc, limit, pickedCount: pc, cutCount: limit > 0 ? Math.max(0, pc - limit) : 0, available: pc, byPref: Object.entries(bp), excluded, preExcluded, reviewCount: reviewRows.length }, null, 2) + '\n');
+    put0('まとめ.txt', countSummaryText({ excluded, now, preExcluded, loaded: rows.length, limit, pickedCount: pc, byPref: bp, onlyFailed }));
+    put0('result.json', JSON.stringify({ dryRun: true, countOnly: true, withPage: false, direct: true, listOnly: true, note: '件数を数えただけです(記録していません)', batches: [], count: limit > 0 ? Math.min(limit, pc) : pc, limit, pickedCount: pc, cutCount: limit > 0 ? Math.max(0, pc - limit) : 0, available: pc, byPref: Object.entries(bp), excluded, preExcluded, reviewCount: reviewRows.length, failedExcluded, onlyFailed }, null, 2) + '\n');
     return { batches: [], items: [], excluded, files, pickedCount: pc, cutCount: limit > 0 ? Math.max(0, pc - limit) : 0, available: pc, byPref: bp };
   }
   const candidates = limit > 0 ? picked.candidates.slice(0, limit) : picked.candidates;
@@ -199,8 +209,8 @@ async function buildListOnlyFiles(opts) {
     batches.push({ code, count: parts[i].length, file });
   }
   if (reviewRows.length) put('要確認_freedial.csv', reviewCsvText(reviewRows));
-  put('まとめ.txt', summaryText({ batches, items, excluded, dryRun, now, preExcluded, reviewCount: reviewRows.length, loaded: rows.length, limit, pickedCount, cutCount, byPref, param3ShopId, param3Blank }));
-  put('result.json', JSON.stringify({ dryRun, withPage: false, direct: true, listOnly: true, ...(param3ShopId ? { param3ShopId: true, param3Label: '[param3] = 店ID(お店発見伝用)', param3Blank } : {}), note: NOTE, batches, count: items.length, limit, pickedCount, cutCount, available: pickedCount, byPref: Object.entries(byPref), excluded, preExcluded, reviewCount: reviewRows.length }, null, 2) + '\n');
+  put('まとめ.txt', summaryText({ batches, items, excluded, dryRun, now, preExcluded, reviewCount: reviewRows.length, loaded: rows.length, limit, pickedCount, cutCount, byPref, param3ShopId, param3Blank, onlyFailed }));
+  put('result.json', JSON.stringify({ dryRun, withPage: false, direct: true, listOnly: true, ...(param3ShopId ? { param3ShopId: true, param3Label: '[param3] = 店ID(お店発見伝用)', param3Blank } : {}), note: NOTE, batches, count: items.length, limit, pickedCount, cutCount, available: pickedCount, byPref: Object.entries(byPref), excluded, preExcluded, reviewCount: reviewRows.length, failedExcluded, onlyFailed }, null, 2) + '\n');
   return { batches, items, excluded, files, pickedCount, cutCount, available: pickedCount, byPref };
 }
 

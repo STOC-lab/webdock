@@ -78,6 +78,8 @@
       <button class="adm-btn adm-btn2" type="submit" name="action" value="listonly" id="listonlybtn">送信リストだけ作る(診断なし・倉庫から直接)</button>
       <button class="adm-btn adm-btn2" type="submit" name="action" value="listcount" id="listcountbtn">送れる件数を数える(記録しない)</button>
     </div>
+    <label class="adm-check" id="onlyfailedbox"><input type="checkbox" name="only_failed" value="1" <%= f.only_failed ? 'checked' : '' %>> 前に送れなかった店だけを送る(再送用)</label>
+    <p class="adm-help" id="onlyfailedhelp">ふだんはチェックしません。前に送れなかった店はふだんのリストには入りません。チェックすると、倉庫の送信履歴で失敗・スキップがあって成功がない店だけでリストを作ります(「送信リストだけ作る」「診断して文面も作る(送り方は倉庫から直接)」「送れる件数を数える」で効きます。N日以内に送った店と配信停止の店は、今までどおり外します)。</p>
     <label class="adm-check" id="param3box"><input type="checkbox" name="param_shop_id" value="1" <%= f.param_shop_id ? 'checked' : '' %>> お店発見伝用([param3] に店IDを入れる)</label>
     <p class="adm-help" id="param3help">本文のURLに &amp;id=[param3] を付けると、申込がどの店から来たかが自動でわかります。チェックすると [param3] には評価・口コミの代わりに w123 のような店IDが入ります。「送信リストだけ作る」のときだけ効きます。</p>
     <p class="adm-help" id="listcounthelp">送信リストだけ作ると同じ条件で、送れる件数を県ごとに数えます。送信履歴には記録せず、CSVも使いません。</p>
@@ -148,6 +150,10 @@
     document.getElementById('scanhelp').style.display = b || st ? '' : 'none';
     document.getElementById('listonlybtn').style.display = b ? '' : 'none';
     document.getElementById('listonlyhelp').style.display = b ? '' : 'none';
+    document.getElementById('onlyfailedbox').style.display = b ? '' : 'none';
+    document.getElementById('onlyfailedhelp').style.display = b ? '' : 'none';
+    var of = document.querySelector('#onlyfailedbox input');
+    if (of) of.disabled = !b; // 工場・建設用以外では送らない(隠れたチェックが効かないように)
     document.getElementById('param3box').style.display = b ? '' : 'none';
     document.getElementById('param3help').style.display = b ? '' : 'none';
     document.getElementById('listcountbtn').style.display = b ? '' : 'none';

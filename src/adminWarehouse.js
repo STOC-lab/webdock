@@ -229,6 +229,11 @@ function buildPromoteArgs(body, { mode, exportDir, now }) {
   return { args, exportFile, preset };
 }
 
+/** チェック欄の値(チェックが付いたときだけ送られてくる。同じ名前が複数あれば最後の値) */
+function isChecked(v) {
+  return ['1', 'on', 'true'].includes(String(Array.isArray(v) ? v[v.length - 1] : v || '').trim().toLowerCase());
+}
+
 /**
  * 「診断して文面も作る」: 取り出し画面(工場・建設用)の絞り込みを batch-scan.js(--source warehouse --template b2b)に渡す引数にする。
  * 結果は b2b_scan_<日時>.csv(UTF-8・BOM付き)。倉庫には「出力済み」の印を付けない。
@@ -240,6 +245,9 @@ function buildB2bScanArgs(body, { exportDir, now }) {
   if (!prefs.length) return { error: '都道府県を1つ以上選んでください。' };
   if (prefs.some((p) => !PREFECTURES.includes(p))) return { error: '都道府県の指定が正しくありません。' };
   const direct = body.send_mode === 'direct';
+  const onlyFailed = isChecked(body.only_failed);
+  // 再送用(前に送れなかった店だけ)は倉庫から直接のときだけ。営業管理経由で黙って無視すると全部の店に送ってしまうので、止める
+  if (onlyFailed && !direct) return { error: '「前に送れなかった店だけを送る(再送用)」は、送り方が「倉庫から直接」のときだけ使えます。' };
   let days = WS.DEFAULT_MIN_DAYS_WH;
   if (direct) {
     const pe = WS.directPrefectureError(prefs);
@@ -270,7 +278,8 @@ function buildB2bScanArgs(body, { exportDir, now }) {
   args.push('--limit', String(limit), '--concurrency', '5', '--out', path.join(exportDir, exportFile), '--single-out', path.join(exportDir, singleDir));
   if (withPage) args.push('--with-page');
   if (direct) args.push('--direct', '--min-days-since-sent-wh', String(days));
-  return { args, exportFile, singleDir, withPage, preset: 'b2b', estimateHours: Math.max(1, Math.round(limit / 2000)), ...(direct ? { direct: true, days } : {}) };
+  if (onlyFailed) args.push('--only-failed');
+  return { args, exportFile, singleDir, withPage, preset: 'b2b', estimateHours: Math.max(1, Math.round(limit / 2000)), ...(direct ? { direct: true, days } : {}), ...(onlyFailed ? { onlyFailed: true } : {}) };
 }
 
 /**
@@ -306,11 +315,13 @@ function buildListOnlyArgs(body, { exportDir, now, dryRun = false }) {
   else if (size === 'small_only') args.push('--small-only');
   const singleDir = uniqueDirName(dryRun ? 'count' : 'b2b', now, exportDir);
   args.push('--limit', String(limit), '--single-out', path.join(exportDir, singleDir), '--direct', '--no-scan', '--min-days-since-sent-wh', String(days));
+  const onlyFailed = isChecked(body.only_failed); // 再送用: 前に送れなかった店だけ(件数を数えるときも同じ条件で数える)
+  if (onlyFailed) args.push('--only-failed');
   if (dryRun) args.push('--dry-run', '--count-only'); // 数えるだけ: 倉庫の送信履歴に何も書かず、送信用CSVも作らない
   // お店発見伝用: [param3] に店IDを入れる(送信リストを作るときだけ。件数を数えるときはCSVを作らないので付けない)
   const param3ShopId = !!body.param_shop_id && !dryRun;
   if (param3ShopId) args.push('--param3-shop-id');
-  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}), ...(param3ShopId ? { param3ShopId: true } : {}) };
+  return { args, singleDir, withPage: false, preset: 'b2b', estimateHours: 1, direct: true, listOnly: true, days, ...(dryRun ? { dryRun: true } : {}), ...(param3ShopId ? { param3ShopId: true } : {}), ...(onlyFailed ? { onlyFailed: true } : {}) };
 }
 
 /**
@@ -730,7 +741,7 @@ function registerAdminWarehouse(app, deps = {}) {
       .map((b) => ({ code: b.code, count: Number(b.count) || 0, file: `send_${b.code}.csv`, url: url(`send_${b.code}.csv`) }));
     const link = (n) => (g.names.includes(n) ? { name: n, url: url(n) } : null);
     return {
-      dirName, dryRun: !!r.dryRun, withPage: !!r.withPage, direct: !!r.direct, listOnly: !!r.listOnly, param3ShopId: !!r.param3ShopId, count: Number(r.count) || 0, batches,
+      dirName, dryRun: !!r.dryRun, withPage: !!r.withPage, direct: !!r.direct, listOnly: !!r.listOnly, param3ShopId: !!r.param3ShopId, onlyFailed: !!r.onlyFailed, failedExcluded: Number(r.failedExcluded) || 0, count: Number(r.count) || 0, batches,
       freedial: link('要確認_freedial.csv'), reviewCount: Number(r.reviewCount) || 0,
       limit: Number(r.limit) || 0, available: Number(r.available) || 0,
       byPref: Array.isArray(r.byPref) ? r.byPref.filter((x) => Array.isArray(x) && x.length === 2).map(([pref, n]) => ({ pref: String(pref), n: Number(n) || 0 })) : [], // [[県, 件数], ...]
@@ -954,8 +965,8 @@ function registerAdminWarehouse(app, deps = {}) {
       const lb = buildListOnlyArgs(req.body, { exportDir, now: now() });
       if (lb.error) return exportPage(req, res, { error: lb.error, form: req.body }, 400);
       const lr = startExportJob(req, {
-        title: '送信リストだけ作る(診断なし・倉庫から直接)',
-        args: lb.args, meta: { singleDir: lb.singleDir, withPage: false, direct: true, listOnly: true, ...(lb.param3ShopId ? { param3ShopId: true } : {}) },
+        title: '送信リストだけ作る(診断なし・倉庫から直接)' + (lb.onlyFailed ? '【再送用】' : ''),
+        args: lb.args, meta: { singleDir: lb.singleDir, withPage: false, direct: true, listOnly: true, ...(lb.param3ShopId ? { param3ShopId: true } : {}), ...(lb.onlyFailed ? { onlyFailed: true } : {}) },
       });
       if (!lr.ok) return exportPage(req, res, { error: lr.message, runningId: lr.runningId, form: req.body }, 409);
       return res.redirect(303, `${BASE}/jobs/${lr.id}`);
@@ -964,8 +975,8 @@ function registerAdminWarehouse(app, deps = {}) {
       const cb = buildListOnlyArgs(req.body, { exportDir, now: now(), dryRun: true });
       if (cb.error) return exportPage(req, res, { error: cb.error, form: req.body }, 400);
       const cr = startExportJob(req, {
-        title: '送れる件数を数える(記録しない)',
-        args: cb.args, meta: { singleDir: cb.singleDir, withPage: false, direct: true, listOnly: true, dryRun: true, countOnly: true },
+        title: '送れる件数を数える(記録しない)' + (cb.onlyFailed ? '【再送用】' : ''),
+        args: cb.args, meta: { singleDir: cb.singleDir, withPage: false, direct: true, listOnly: true, dryRun: true, countOnly: true, ...(cb.onlyFailed ? { onlyFailed: true } : {}) },
       });
       if (!cr.ok) return exportPage(req, res, { error: cr.message, runningId: cr.runningId, form: req.body }, 409);
       return res.redirect(303, `${BASE}/jobs/${cr.id}`);
@@ -978,8 +989,8 @@ function registerAdminWarehouse(app, deps = {}) {
       const sb = req.body.preset === 'stocsent' ? buildStocSentScanArgs(req.body, { exportDir, now: now() }) : buildB2bScanArgs(req.body, { exportDir, now: now() });
       if (sb.error) return exportPage(req, res, { error: sb.error, form: req.body }, 400);
       const sr = startExportJob(req, {
-        title: sb.direct ? '診断して文面も作る(倉庫から直接・御社専用ページ付き)' : (sb.withPage ? '診断して文面も作る(御社専用ページ付き)' : '診断して文面も作る'),
-        args: sb.args, meta: { exportFile: sb.exportFile, singleDir: sb.singleDir, withPage: sb.withPage, ...(sb.direct ? { direct: true } : {}) },
+        title: (sb.direct ? '診断して文面も作る(倉庫から直接・御社専用ページ付き)' : (sb.withPage ? '診断して文面も作る(御社専用ページ付き)' : '診断して文面も作る')) + (sb.onlyFailed ? '【再送用】' : ''),
+        args: sb.args, meta: { exportFile: sb.exportFile, singleDir: sb.singleDir, withPage: sb.withPage, ...(sb.direct ? { direct: true } : {}), ...(sb.onlyFailed ? { onlyFailed: true } : {}) },
       });
       if (!sr.ok) return exportPage(req, res, { error: sr.message, runningId: sr.runningId, form: req.body }, 409);
       return res.redirect(303, `${BASE}/jobs/${sr.id}`);
