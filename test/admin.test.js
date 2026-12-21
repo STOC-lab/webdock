@@ -44,15 +44,17 @@ async function boot(opts = {}) {
   const jobs = fakeJobs();
   const uploadDir = fs.mkdtempSync(path.join(tmp, 'up-'));
   const exportDir = fs.mkdtempSync(path.join(tmp, 'ex-'));
+  const inboxDir = fs.mkdtempSync(path.join(tmp, 'ib-'));
+  const inboxLog = path.join(tmp, 'inbox-log-' + (bootSeq + 1) + '.jsonl');
   let statsCalls = 0;
   const r = registerAdminWarehouse(app, {
-    password: PASS, allowIps: '203.0.113.10', secret: 'test-secret', jobs, uploadDir, exportDir, lastFormFile: path.join(tmp, 'lastform-' + (++bootSeq) + '.json'),
+    password: PASS, allowIps: '203.0.113.10', secret: 'test-secret', jobs, uploadDir, exportDir, inboxDir, inboxLog, lastFormFile: path.join(tmp, 'lastform-' + (++bootSeq) + '.json'),
     statsStore: null, nightStore: { schedule: async () => ({ start: 22, end: 6, enabled: true, from: null, tableReady: true }), save: async () => {}, stats: async () => ({ since: '2026-01-01 22:00:00', totals: {}, rows: [], reasons: [] }) }, queryStats: async () => { statsCalls++; return { total: 3, rows: [{ prefecture: '兵庫県', total: 3, web: 2, linked: 1, form: 1, sizeChecked: 0, small: 0, large: 0 }], sizeAvailable: true }; },
     ...opts,
   });
   const server = await new Promise((res) => { const s = app.listen(0, '127.0.0.1', () => res(s)); });
   const port = server.address().port;
-  const ctx = { server, jobs, uploadDir, exportDir, r, calls: () => statsCalls };
+  const ctx = { server, jobs, uploadDir, exportDir, inboxDir, inboxLog, r, calls: () => statsCalls };
   ctx.req = (p, o = {}) => fetch(`http://127.0.0.1:${port}${p}`, {
     redirect: 'manual', ...o, headers: { 'X-Real-IP': '203.0.113.10', ...(o.headers || {}) },
   });
@@ -763,6 +765,71 @@ function multipart(fields, files) {
       const h2 = await (await c.req(BASE + '/', { headers: { cookie } })).text();
       ok(h2.includes('前回県') && h2.includes('前回の結果を表示しています'), '2回目以降の失敗: 前回の結果を残して表示する');
     } finally { console.error = origErr; c.server.close(); }
+  }
+
+  // ---- 自動取り込みの記録・待ちファイル・「もう一度取り込む」 ----
+  {
+    const c = await boot();
+    try {
+      const { cookie } = await login(c);
+      const csrf = await csrfOf(c, cookie);
+      const now = Date.now();
+      const put = (rel, body, ageMin) => { const f = path.join(c.inboxDir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); const t = new Date(now - ageMin * 60000); fs.utimesSync(f, t, t); return f; };
+      put('note/gmp_osaka_20261217-135015.csv', 'a,b\n1,2\n', 30);
+      put('stoc/gmp_奈良県_20261218-031308.csv', 'a,b\n', 1); // 届いたばかり
+      put('stoc/.tmp_gmp_hyogo_x.csv', 'zzz', 60);          // 送信中(ドット始まり)は出さない
+      put('_error/note__gmp_kyoto_20261219-010101.csv', 'x', 90);
+      put('_error/toc__gmp_shiga_20261219-020202.csv', 'y', 80);
+      fs.mkdirSync(path.dirname(c.inboxLog), { recursive: true });
+      const recs = [];
+      for (let i = 0; i < 60; i++) recs.push(JSON.stringify({ startedAt: new Date(now - (60 - i) * 60000).toISOString(), pc: 'note', file: `gmp_osaka_${1000 + i}.csv`, ok: i !== 59, rows: 1000 + i, cid: 900, inserted: 7, errors: i === 59 ? 1 : 0, reason: i === 59 ? '取り込みでエラー 1件' : '' }));
+      fs.writeFileSync(c.inboxLog, recs.join('\n') + '\nこわれた行\n');
+      const html = await (await c.req(BASE + '/import', { headers: { cookie } })).text();
+      ok(html.includes('自動取り込みの記録'), '取り込み画面に「自動取り込みの記録」の節がある');
+      ok(html.includes('gmp_osaka_20261217-135015.csv') && html.includes('大阪府'), '待ちファイル: 名前と県(ローマ字から)');
+      ok(html.includes('gmp_奈良県_20261218-031308.csv') && html.includes('届いたばかり'), '待ちファイル: 日本語名・届いたばかりの表示');
+      ok(!html.includes('.tmp_gmp_hyogo_x.csv'), '待ちファイル: ドット始まりは出さない');
+      ok(html.includes('取り込み待ち(2件)'), '待ちファイル: 件数');
+      ok(html.includes('gmp_kyoto_20261219-010101.csv') && html.includes('gmp_shiga_20261219-020202.csv') && html.includes('取り込みに失敗したファイル(2件)'), '失敗したファイルの一覧');
+      ok((html.match(/もう一度取り込む/g) || []).length >= 2, '「もう一度取り込む」ボタン');
+      ok(html.includes('直近50件') && html.includes('gmp_osaka_1059.csv') && html.includes('gmp_osaka_1010.csv') && !html.includes('gmp_osaka_1009.csv'), '記録は直近50件だけ(新しい順・壊れた行は飛ばす)');
+      ok(html.includes('失敗(取り込みでエラー 1件)'), '記録: 失敗の状態と理由');
+      ok(html.indexOf('gmp_osaka_1059.csv') < html.indexOf('gmp_osaka_1058.csv'), '記録は新しい順');
+
+      const retry = (name, token) => c.req(BASE + '/inbox/retry', { method: 'POST', headers: { ...URLENC, cookie }, body: form({ name, ...(token === null ? {} : { _csrf: token || csrf }) }) });
+      let r = await retry('note__gmp_kyoto_20261219-010101.csv', null);
+      eq(r.status, 403, 'もう一度取り込む: CSRFなしは403');
+      ok(fs.existsSync(path.join(c.inboxDir, '_error/note__gmp_kyoto_20261219-010101.csv')), 'CSRFなしでは動かさない');
+      r = await retry('note__gmp_kyoto_20261219-010101.csv', 'deadbeef');
+      eq(r.status, 403, 'もう一度取り込む: CSRFが違えば403');
+      for (const bad of ['../note__gmp_x.csv', 'note__../gmp_x.csv', 'note__gmp_a/b.csv', '../../etc/passwd', 'note__gmp_a\\b.csv', '.note__gmp_a.csv', 'note__.tmp_gmp_a.csv', 'note__gmp_a.txt', 'gmp_kyoto_20261219-010101.csv', '_done__gmp_a.csv', 'NOTE__gmp_a.csv', '']) {
+        r = await retry(bad);
+        eq(r.status, 400, 'もう一度取り込む: 不正な名前は拒否 ' + JSON.stringify(bad));
+      }
+      ok(fs.existsSync(path.join(c.inboxDir, '_error/note__gmp_kyoto_20261219-010101.csv')), '拒否した間は _error のまま');
+      r = await retry('note__gmp_nothere.csv');
+      eq(r.status, 400, 'もう一度取り込む: ないファイルは400');
+      r = await retry('note__gmp_kyoto_20261219-010101.csv');
+      eq(r.status, 200, 'もう一度取り込む: 成功');
+      const after = await r.text();
+      ok(after.includes('次の自動取り込み'), '成功のお知らせ');
+      ok(!fs.existsSync(path.join(c.inboxDir, '_error/note__gmp_kyoto_20261219-010101.csv')) && fs.existsSync(path.join(c.inboxDir, 'note/gmp_kyoto_20261219-010101.csv')), '_error から <PC名>/ に戻る');
+      ok(after.includes('取り込み待ち(3件)') && after.includes('取り込みに失敗したファイル(1件)'), '戻したあとの件数');
+      // 戻し先に同名があれば上書きしない
+      put('_error/note__gmp_kyoto_20261219-010101.csv', 'again', 5);
+      r = await retry('note__gmp_kyoto_20261219-010101.csv');
+      eq(r.status, 200, '同名があっても戻せる');
+      eq(fs.readFileSync(path.join(c.inboxDir, 'note/gmp_kyoto_20261219-010101.csv'), 'utf8'), 'x', '同名のファイルは上書きしない');
+      ok(fs.existsSync(path.join(c.inboxDir, 'note/gmp_kyoto_20261219-010101_2.csv')), '別の名前(_2)で戻す');
+      // ログインしていないPOSTは401
+      const anon = await c.req(BASE + '/inbox/retry', { method: 'POST', headers: URLENC, body: form({ name: 'toc__gmp_shiga_20261219-020202.csv', _csrf: csrf }) });
+      eq(anon.status, 401, 'ログインなしの「もう一度取り込む」は401');
+      // 受け取りフォルダの外(シンボリックリンク)は戻さない
+      fs.writeFileSync(path.join(tmp, 'outside.csv'), 'secret');
+      fs.symlinkSync(path.join(tmp, 'outside.csv'), path.join(c.inboxDir, '_error/toc__gmp_link.csv'));
+      r = await retry('toc__gmp_link.csv');
+      eq(r.status, 400, 'リンクは戻さない');
+    } finally { c.server.close(); }
   }
 
   // Secure: プロキシ越しのhttps(X-Forwarded-Proto)のとき

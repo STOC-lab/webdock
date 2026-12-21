@@ -738,3 +738,58 @@ node cli/gbp-debug.js --jsonl exports/phone_list_xxxx.csv.jsonl --limit 5
   - 「送信日時」は `webdock_sends.created_at`(送信リストを記録した日時)。`sent_at` は結果の取り込み後にしか入らない(結果ファイルの更新時刻)ので使わない。送信の成功・失敗は問わない。
 - **cron**: `ops/cron.d/webdock-omiseni-listings`(毎時35分。送信結果の取り込みが毎時20分なのでその後)。設置: `sudo cp ops/cron.d/webdock-omiseni-listings /etc/cron.d/webdock-omiseni-listings`。ログは `/var/log/webdock-omiseni-listings.log`。
 - テスト: `node test/omiseni.test.js`(DB・ネットワーク不要。`npm test` にも含む)。
+
+## gmp の CSV の自動取り込み(`cli/inbox-import.js` / 各PCから送る)
+
+各PC(自宅ノートPC=`note`・会社PC=`stoc`・TOC回線のPC=`toc`)で動かした gmp.exe の `gmp_<県>_<日時>.csv` を、PC から VPS の受け取りフォルダへ自動で送り、VPS が15分ごとに倉庫へ取り込みます。手でアップロードする必要はありません(管理画面の手動アップロードも今までどおり使えます)。
+
+```
+PC(30分ごと: tools/pc/gmp-upload.ps1) --scp--> VPS /var/data/gmp/inbox/<PC名>/ --cron 15分ごと: cli/inbox-import.js--> 倉庫 --> 営業管理とひも付け
+                                                              取り込めた → _done/<YYYYMMDD>/<PC名>__<名前>   失敗 → _error/<PC名>__<名前>
+```
+
+- **取り込みのしくみ**(`src/inboxImport.js` / `cli/inbox-import.js`)
+  - 対象は `<受け取りフォルダ>/<PC名>/gmp_*.csv`(と `gmp_*.zip`。ZIPは管理画面と同じ安全な展開処理で、中の gmp_*.csv を1つずつ)。**ドットで始まるファイル**(送信中の `.tmp_…`)と、**最終更新から2分以内**のファイルは触りません。
+  - **1ファイルずつ**、古い順に、既存の `cli/warehouse-import.js` を子プロセスで実行します(取り込みと、営業管理とのひも付けは今までと同じ。ひも付けは、既存のCLIに「後回し」の指定がないのでファイルごとに行います)。1回の実行で最大 `--max-files`(既定5)件。
+  - **メモリの見張り**: `/proc/meminfo` の `MemAvailable` が `--min-free-mb`(既定1500)未満なら、その回は取り込まずログだけ出して終わります。1ファイル終わるごとにも確かめ、足りなければ残りは次回に回します(MySQL が落ちるのを防ぐため)。
+  - **重ならない**: 前回の実行が動いていれば何もしません(一時フォルダのロック。2時間より古いロックは残骸として消す)。さらに、管理画面のアップロード取り込みや別の `cli/warehouse-import.js` が動いている間(`/proc` で探します)は何もしません。
+  - 成功の判定: 終了コード0 かつ「取り込み結果JSON」の行があり、エラー0・読込1行以上。(warehouse-import は1ファイルの読み込みに失敗しても終了コード0で終わるので、結果JSONのエラー数も見ます。)失敗したファイルは自動ではやり直しません。
+  - 記録: `data/inbox_import_log.jsonl`(`WAREHOUSE_INBOX_LOG` で変更可)に1ファイル1行(PC名・ファイル名・読込・CIDで一致・新規・エラー・所要秒・開始/終了時刻・終了コード・失敗時は出力の末尾数行)。
+  - `_done` は `--keep-days`(既定30)日より古い日付フォルダを消します。
+  - `node cli/inbox-import.js --dry-run`: 何も動かさず、取り込む予定のファイルとメモリの状態を表示。
+  - 環境変数: `WAREHOUSE_INBOX_DIR`(既定 `/var/data/gmp/inbox`)・`WAREHOUSE_INBOX_LOG`。どちらも省略できます(`.env.example` 参照)。
+- **管理画面**: 「取り込み」の下に「自動取り込みの記録」(取り込み待ち・失敗したファイルと「もう一度取り込む」・直近50件の記録)。「もう一度取り込む」は `_error` のファイルを `<PC名>/` に戻すだけです(次の自動取り込みで取り込む)。
+- **ファイル名**: 取り込み(`cli/warehouse-import.js`)は、ファイル名の県名には**頼っていません**(県は各行の住所から決め、住所が空のときだけ「ファイルのあるフォルダ名」を見ます。自動取り込みのフォルダ名は県名ではないので、この予備は効きません=手動アップロードと同じ)。ファイル名は取り込み元(`shops.source_file`)として残るだけです。そのため PC 側は、日本語のファイル名を `gmp_osaka_<日時>.csv` のような英数字の名前にして送ります(scp に日本語名を渡す問題を避けるため)。管理画面はローマ字から県名を出します。
+
+### VPS での設置(1回だけ・root)
+
+1. **送り口専用ユーザーと受け取りフォルダを作る**(何度実行しても安全):
+
+```bash
+cd /var/www/webdock && git pull && sudo sh ops/setup-gmp-inbox-user.sh
+```
+
+   `gmpup`(sudo なし・パスワードなし・鍵だけで入る)と、`/var/data/gmp/inbox/{note,stoc,toc}`(gmpup が書ける)、`_done`/`_error`(root だけ)を作ります。authorized_keys の各行には `restrict` が付きます(scp と、決まった1行のコマンドは使えますが、ポート転送・エージェント転送・端末は使えません)。PC の公開鍵の登録は、各PCで `tools/pc/README-gmp-upload.md` の手順3(`type 鍵.pub | ssh root@VPS "sh …/setup-gmp-inbox-user.sh -"`)をします。
+
+2. **まず `--dry-run` で確かめる**(何も動かしません):
+
+```bash
+cd /var/www/webdock && node cli/inbox-import.js --dry-run
+```
+
+3. **cron を設置する**(`@NODE@` を、この機械の `command -v node` で埋めて置きます。本番の node は `/usr/bin/node` とは限らないため):
+
+```bash
+cd /var/www/webdock && sed "s#@NODE@#$(command -v node)#" ops/cron.d/webdock-inbox-import.template | sudo tee /etc/cron.d/webdock-inbox-import >/dev/null && sudo chmod 644 /etc/cron.d/webdock-inbox-import && cat /etc/cron.d/webdock-inbox-import
+```
+
+   設置後、`node` のパスが入っているか(`@NODE@` が残っていないか)を表示で確かめます。ログは `/var/log/webdock-inbox-import.log`。止めるときは `sudo rm /etc/cron.d/webdock-inbox-import`。
+
+4. 管理画面を使うプロセス(pm2)が `data/` と受け取りフォルダを読めること(`_error` から戻す操作は、管理画面のプロセスが `_error` と `<PC名>/` に書けることが必要です。root で動いていれば問題ありません)。
+
+### PC側
+
+`tools/pc/gmp-upload.ps1`(会社PCでは .ps1 のダウンロードがブロックされるので、同じ中身の `gmp-upload.ps1.txt` もあります)と、手順書 `tools/pc/README-gmp-upload.md`。元のファイルは移動・削除せず、送った記録は `_送信済み.txt`、動きの記録は `_送信ログ.txt`。
+
+- テスト: `node test/inbox.test.js`(DB・ネットワーク・実際の取り込み不要。`npm test` にも含む)。管理画面の部分は `node test/admin.test.js`。
+

@@ -1,0 +1,6 @@
+# WEBドック: 各PC(自宅・会社・TOC回線)から届いた gmp_*.csv を、倉庫へ15分ごとに自動で取り込む(1ファイルずつ・メモリに余裕があるときだけ)
+# このファイルはひな形です。@NODE@ を、この機械の node のパスに置き換えて /etc/cron.d に置きます(本番の node は /usr/bin/node とは限らないため、設置時に command -v node で埋める)。
+# 設置(まとめて貼る):
+#   cd /var/www/webdock && sed "s#@NODE@#$(command -v node)#" ops/cron.d/webdock-inbox-import.template | sudo tee /etc/cron.d/webdock-inbox-import >/dev/null && sudo chmod 644 /etc/cron.d/webdock-inbox-import && cat /etc/cron.d/webdock-inbox-import
+# 受け取りフォルダは WAREHOUSE_INBOX_DIR(既定 /var/data/gmp/inbox)。ログは /var/log/webdock-inbox-import.log
+*/15 * * * * root cd /var/www/webdock && @NODE@ cli/inbox-import.js >> /var/log/webdock-inbox-import.log 2>&1

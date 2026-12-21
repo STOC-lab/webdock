@@ -227,6 +227,11 @@ allowed.forEach(ip => ok(isBlockedIp(ip)===false, 'should allow '+ip));
   process.stdout.write(om.stdout || '');
   ok(om.status === 0, 'omiseni.test.js が通る');
 
+  // ---- gmp の CSV の自動取り込み(src/inboxImport.js・cli/inbox-import.js)。別ファイルのテストを子プロセスで走らせる ----
+  const ib = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'inbox.test.js')], { encoding: 'utf8' });
+  process.stdout.write(ib.stdout || '');
+  ok(ib.status === 0, 'inbox.test.js が通る');
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })();

@@ -13,6 +13,48 @@
     <p class="adm-help" id="upmsg" hidden>送信中です。完了するまでこのページを閉じないでください…</p>
   </form>
 </section>
+<section class="adm-card">
+  <h2>自動取り込みの記録</h2>
+  <p class="adm-help">各PCから送られた <code>gmp_*.csv</code> は、15分ごとに自動で取り込まれます(1ファイルずつ・サーバーのメモリに余裕があるときだけ)。ここは見るだけで、手でアップロードしなくても大丈夫です。</p>
+
+  <h3>取り込み待ち(<%= inbox.waiting.length %>件)</h3>
+  <% if (!inbox.waiting.length) { %><p class="adm-help">待っているファイルはありません。</p><% } else { %>
+  <div style="overflow-x:auto"><table class="adm-table">
+    <tr><th>PC</th><th>ファイル名</th><th>県</th><th>大きさ</th><th>届いた時刻</th><th></th></tr>
+    <% inbox.waiting.forEach(function (w) { %>
+    <tr><td><%= w.pc %></td><td><%= w.name %></td><td><%= w.prefecture %></td><td><%= fmtSize(w.size) %></td><td><%= fmtTime(w.mtimeMs) %></td><td><%= w.fresh ? '届いたばかり' : '' %></td></tr>
+    <% }) %>
+  </table></div>
+  <% } %>
+
+  <h3>取り込みに失敗したファイル(<%= inbox.errors.length %>件)</h3>
+  <% if (!inbox.errors.length) { %><p class="adm-help">ありません。</p><% } else { %>
+  <p class="adm-help">自動ではやり直しません。原因(下の記録)を確かめてから「もう一度取り込む」を押すと、受け取りフォルダに戻して次の自動取り込みで取り込みます。</p>
+  <div style="overflow-x:auto"><table class="adm-table">
+    <tr><th>PC</th><th>ファイル名</th><th>県</th><th>大きさ</th><th>失敗した時刻</th><th></th></tr>
+    <% inbox.errors.forEach(function (e) { %>
+    <tr><td><%= e.pc %></td><td><%= e.name %></td><td><%= e.prefecture %></td><td><%= fmtSize(e.size) %></td><td><%= fmtTime(e.mtimeMs) %></td>
+      <td><form method="post" action="<%= BASE %>/inbox/retry" style="margin:0">
+        <input type="hidden" name="_csrf" value="<%= csrf %>">
+        <input type="hidden" name="name" value="<%= e.errName %>">
+        <button class="adm-btn" type="submit">もう一度取り込む</button>
+      </form></td></tr>
+    <% }) %>
+  </table></div>
+  <% } %>
+
+  <h3>最近の取り込み(直近<%= inbox.records.length %>件)</h3>
+  <% if (!inbox.records.length) { %><p class="adm-help">まだ記録がありません。</p><% } else { %>
+  <div style="overflow-x:auto"><table class="adm-table">
+    <tr><th>日時</th><th>PC</th><th>ファイル名</th><th>県</th><th>読込</th><th>CIDで一致</th><th>新規</th><th>エラー</th><th>状態</th></tr>
+    <% inbox.records.forEach(function (r) { %>
+    <tr><td><%= r.at ? fmtTime(Date.parse(r.at)) : '' %></td><td><%= r.pc %></td><td><%= r.file %></td><td><%= r.prefecture %></td>
+      <td><%= r.rows %></td><td><%= r.cid %></td><td><%= r.inserted %></td><td><%= r.errors %></td>
+      <td><%= r.ok ? '取り込み済み' : '失敗' + (r.reason ? '(' + r.reason + ')' : '') %></td></tr>
+    <% }) %>
+  </table></div>
+  <% } %>
+</section>
 <script>
 // 押したボタンで「試し取り込み」かどうかを決める(送信中にボタンを無効にしても値が消えないよう、隠し欄に入れる)
 Array.prototype.forEach.call(document.querySelectorAll('#upbtn, #trybtn'), function (b) {
