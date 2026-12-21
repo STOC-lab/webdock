@@ -1,4 +1,4 @@
-﻿# gmp-upload.ps1 ― gmp.exe が作った gmp_*.csv を、VPS の受け取りフォルダへ自動で送る(PowerShell 5.1 で動きます)
+﻿# gmp-upload.ps1 ― gmp.exe が作った gmp_*.csv を、VPS の受け取りフォルダへ sftp で自動で送る(PowerShell 5.1 で動きます)
 #   元のファイルは動かしません(移動も削除もしません)。送った記録は $SrcDir\_送信済み.txt、動きの記録は $SrcDir\_送信ログ.txt。
 #   ※このファイルは「BOM付きUTF-8」で保存されています。メモ帳で開き直して保存するときも、文字コードは「UTF-8(BOM付き)」のままにしてください。
 #   使い方は README-gmp-upload.md を見てください。タスクスケジューラから30分ごとに動かします。
@@ -12,8 +12,8 @@ $MinAgeMinutes = 15                                        # 最終更新から�
 # =========================================
 
 $ErrorActionPreference = 'Continue'
-$RemoteBase = '/var/data/gmp/inbox'
-$StageDir   = Join-Path $env:ProgramData 'gmp-upload'      # 送る前に英数字の名前でコピーを置く場所(日本語の名前をscpに渡さないため)
+$RemoteBase = '/inbox'                                     # VPS側は SFTP 専用+フォルダに閉じ込めなので、パスは /inbox/<PC名>/ になる
+$StageDir   = Join-Path $env:ProgramData 'gmp-upload'      # 送る前に英数字の名前でコピーを置く場所(日本語の名前をsftpに渡さないため)。バッチファイルもここに作る
 $SentFile   = Join-Path $SrcDir '_送信済み.txt'
 $LogFile    = Join-Path $SrcDir '_送信ログ.txt'
 $Utf8       = New-Object System.Text.UTF8Encoding($false)
@@ -65,7 +65,7 @@ try {
     if ($PcName -notmatch '^[a-z0-9][a-z0-9_-]{0,30}$') { Write-Log ('PC名が正しくありません: ' + $PcName); exit 1 }
     if (-not (Test-Path -LiteralPath $SrcDir)) { Write-Log ('gmp の出力フォルダが見つかりません: ' + $SrcDir); exit 1 }
     if (-not (Test-Path -LiteralPath $KeyFile)) { Write-Log ('鍵のファイルが見つかりません: ' + $KeyFile); exit 1 }
-    foreach ($exe in 'scp.exe', 'ssh.exe') {
+    foreach ($exe in 'sftp.exe') {
         if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { Write-Log ($exe + ' が見つかりません(Windows の設定で「OpenSSH クライアント」を追加してください)。'); exit 1 }
     }
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
@@ -86,31 +86,43 @@ try {
     if ($targets.Count -eq 0) { Write-Log '送るファイルはありません。'; exit 0 }
     Write-Log ('送るファイル ' + $targets.Count + '件(古い順に送ります)')
 
-    $sshOpt = @('-i', $KeyFile, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=30')
+    $sftpOpt = @('-i', $KeyFile, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=30')
     $consecutiveFail = 0
     foreach ($f in $targets) {
         $safe = Get-SafeName $f
         $tmpRemote = $RemoteBase + '/' + $PcName + '/.tmp_' + $safe
         $finRemote = $RemoteBase + '/' + $PcName + '/' + $safe
         $stage = Join-Path $StageDir $safe
+        $batch = Join-Path $StageDir 'put.batch'
         $ok = $false
         try {
             Copy-Item -LiteralPath $f.FullName -Destination $stage -Force
-            # (1) ドット始まりの仮の名前で送る(VPS側は、ドット始まりのファイルを取り込まない)
-            $dest = "${VpsHost}:${tmpRemote}"
-            $o1 = & scp.exe @sshOpt $stage $dest 2>&1
-            if ($LASTEXITCODE -ne 0) { throw ('scp が失敗しました(終了コード ' + $LASTEXITCODE + '): ' + (($o1 | Out-String).Trim())) }
-            # (2) 本名にして、VPS上の大きさが同じか確かめる
-            $remoteCmd = 'mv ' + $tmpRemote + ' ' + $finRemote + ' && stat -c %s ' + $finRemote
-            $o2 = & ssh.exe @sshOpt $VpsHost $remoteCmd 2>&1
-            if ($LASTEXITCODE -ne 0) { throw ('ssh(名前の変更)が失敗しました(終了コード ' + $LASTEXITCODE + '): ' + (($o2 | Out-String).Trim())) }
-            $remoteSize = ($o2 | Out-String).Trim().Split("`n")[-1].Trim()
-            if ($remoteSize -ne [string]$f.Length) { throw ('VPS上の大きさが違います(元 ' + $f.Length + ' / VPS ' + $remoteSize + ')') }
+            # sftp のバッチ: (1) ドット始まりの仮の名前で置く(VPS側は、ドット始まりのファイルを取り込まない)
+            #               (2) 本名に変える  (3) 大きさを確かめるために一覧を出す。どれかが失敗すると、そこで止まって終了コードが0以外になる
+            $lines = @(
+                ('put "' + $stage.Replace('\', '/') + '" ' + $tmpRemote),
+                ('rename ' + $tmpRemote + ' ' + $finRemote),
+                ('ls -l ' + $finRemote)
+            )
+            [System.IO.File]::WriteAllText($batch, ($lines -join "`n") + "`n", $Utf8)
+            $o1 = & sftp.exe @sftpOpt -b $batch $VpsHost 2>&1
+            $text = ($o1 | Out-String)
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+                # 置いた途中のファイルがあれば消しておく(失敗しても気にしない)
+                [System.IO.File]::WriteAllText($batch, '-rm ' + $tmpRemote + "`n", $Utf8)
+                & sftp.exe @sftpOpt -b $batch $VpsHost 2>&1 | Out-Null
+                throw ('sftp が失敗しました(終了コード ' + $code + '): ' + $text.Trim())
+            }
+            # ls -l の行(-rw-r--r-- 1 gmpup gmpup 12345 Dec 21 12:00 名前)から大きさを読む。読めなければ、置いて名前を変えるのが成功したことだけで判断する
+            $m = [regex]::Match($text, '(?m)^[-l][rwx-]{9}\s+\S+\s+\S+\s+\S+\s+(\d+)\s+.*' + [regex]::Escape($safe) + '\s*$')
+            if ($m.Success -and $m.Groups[1].Value -ne [string]$f.Length) { throw ('VPS上の大きさが違います(元 ' + $f.Length + ' / VPS ' + $m.Groups[1].Value + ')') }
             $ok = $true
         } catch {
             Write-Log ('失敗: ' + $f.Name + ' → ' + $_.Exception.Message)
         } finally {
             Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $batch -Force -ErrorAction SilentlyContinue
         }
         if ($ok) {
             $rec = (Get-Key $f) + "`t" + $safe + "`r`n"

@@ -3,7 +3,7 @@
  * PCから届いた gmp_*.csv を、倉庫へ自動で取り込む(cron で15分ごと。ops/cron.d/webdock-inbox-import.template)。
  *   node cli/inbox-import.js [--dry-run] [--min-free-mb 1500] [--max-files 5] [--keep-days 30]
  *
- *   受け取りフォルダ: 環境変数 WAREHOUSE_INBOX_DIR(既定 /var/data/gmp/inbox)の下の <PC名>/(note / stoc / toc など)
+ *   受け取りフォルダ: 環境変数 WAREHOUSE_INBOX_DIR(既定 /var/data/gmp-in/inbox)の下の <PC名>/(note / stoc / toc など)
  *   対象: gmp_*.csv と gmp_*.zip。ドットで始まるファイル(送信中の .tmp_)と、最終更新から2分以内のファイルは触らない。
  *   1ファイルずつ、古い順に cli/warehouse-import.js(営業管理とのひも付けも含む既存の取り込み)を子プロセスで実行する。
  *   ひも付けはファイルごとに行われる(既存CLIに「ひも付けだけ後回し」の指定はないため。既存の動作は変えない)。

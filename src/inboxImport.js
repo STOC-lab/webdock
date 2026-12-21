@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { PREFECTURES } = require('./regions');
 
-const DEFAULT_INBOX = '/var/data/gmp/inbox';
+const DEFAULT_INBOX = '/var/data/gmp-in/inbox'; // /var/data/gmp-in は gmpup(SFTP専用)の閉じ込め先。PCからは /inbox/<PC名>/ に見える
 const DEFAULT_LOG = path.join(__dirname, '..', 'data', 'inbox_import_log.jsonl');
 const MIN_AGE_MS = 2 * 60 * 1000; // 最終更新から2分以内のファイルは、送信の途中かもしれないので触らない
 const DEFAULTS = { minFreeMb: 1500, maxFiles: 5, keepDays: 30 };
@@ -323,7 +323,7 @@ async function run(opts, deps) {
 /** 1つの受け取りファイル(csv か zip)を取り込む。zip は安全に展開して、中のCSVを1つずつ。戻り: { ok, reason, items:[{label, ok, code, result, reason, tail}] } */
 async function importOne(src, e, o, deps, log) {
   const workBase = path.join(o.inboxDir, '_work');
-  fs.mkdirSync(workBase, { recursive: true });
+  fs.mkdirSync(workBase, { recursive: true, mode: 0o700 }); // gmpup(閉じ込め先から見える)に作業中の中身を見せない
   const work = fs.mkdtempSync(path.join(workBase, 'w-'));
   try {
     let csvs = [];

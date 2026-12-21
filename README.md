@@ -744,7 +744,7 @@ node cli/gbp-debug.js --jsonl exports/phone_list_xxxx.csv.jsonl --limit 5
 各PC(自宅ノートPC=`note`・会社PC=`stoc`・TOC回線のPC=`toc`)で動かした gmp.exe の `gmp_<県>_<日時>.csv` を、PC から VPS の受け取りフォルダへ自動で送り、VPS が15分ごとに倉庫へ取り込みます。手でアップロードする必要はありません(管理画面の手動アップロードも今までどおり使えます)。
 
 ```
-PC(30分ごと: tools/pc/gmp-upload.ps1) --scp--> VPS /var/data/gmp/inbox/<PC名>/ --cron 15分ごと: cli/inbox-import.js--> 倉庫 --> 営業管理とひも付け
+PC(30分ごと: tools/pc/gmp-upload.ps1) --sftp--> VPS /var/data/gmp-in/inbox/<PC名>/ (PCからは /inbox/<PC名>/) --cron 15分ごと: cli/inbox-import.js--> 倉庫 --> 営業管理とひも付け
                                                               取り込めた → _done/<YYYYMMDD>/<PC名>__<名前>   失敗 → _error/<PC名>__<名前>
 ```
 
@@ -757,19 +757,24 @@ PC(30分ごと: tools/pc/gmp-upload.ps1) --scp--> VPS /var/data/gmp/inbox/<PC名
   - 記録: `data/inbox_import_log.jsonl`(`WAREHOUSE_INBOX_LOG` で変更可)に1ファイル1行(PC名・ファイル名・読込・CIDで一致・新規・エラー・所要秒・開始/終了時刻・終了コード・失敗時は出力の末尾数行)。
   - `_done` は `--keep-days`(既定30)日より古い日付フォルダを消します。
   - `node cli/inbox-import.js --dry-run`: 何も動かさず、取り込む予定のファイルとメモリの状態を表示。
-  - 環境変数: `WAREHOUSE_INBOX_DIR`(既定 `/var/data/gmp/inbox`)・`WAREHOUSE_INBOX_LOG`。どちらも省略できます(`.env.example` 参照)。
+  - 環境変数: `WAREHOUSE_INBOX_DIR`(既定 `/var/data/gmp-in/inbox`)・`WAREHOUSE_INBOX_LOG`。どちらも省略できます(`.env.example` 参照)。
 - **管理画面**: 「取り込み」の下に「自動取り込みの記録」(取り込み待ち・失敗したファイルと「もう一度取り込む」・直近50件の記録)。「もう一度取り込む」は `_error` のファイルを `<PC名>/` に戻すだけです(次の自動取り込みで取り込む)。
-- **ファイル名**: 取り込み(`cli/warehouse-import.js`)は、ファイル名の県名には**頼っていません**(県は各行の住所から決め、住所が空のときだけ「ファイルのあるフォルダ名」を見ます。自動取り込みのフォルダ名は県名ではないので、この予備は効きません=手動アップロードと同じ)。ファイル名は取り込み元(`shops.source_file`)として残るだけです。そのため PC 側は、日本語のファイル名を `gmp_osaka_<日時>.csv` のような英数字の名前にして送ります(scp に日本語名を渡す問題を避けるため)。管理画面はローマ字から県名を出します。
+- **ファイル名**: 取り込み(`cli/warehouse-import.js`)は、ファイル名の県名には**頼っていません**(県は各行の住所から決め、住所が空のときだけ「ファイルのあるフォルダ名」を見ます。自動取り込みのフォルダ名は県名ではないので、この予備は効きません=手動アップロードと同じ)。ファイル名は取り込み元(`shops.source_file`)として残るだけです。そのため PC 側は、日本語のファイル名を `gmp_osaka_<日時>.csv` のような英数字の名前にして送ります(sftp に日本語名を渡す問題を避けるため)。管理画面はローマ字から県名を出します。
 
 ### VPS での設置(1回だけ・root)
 
-1. **送り口専用ユーザーと受け取りフォルダを作る**(何度実行しても安全):
+1. **送り口専用ユーザーと受け取りフォルダを作る**(何度実行しても安全)。本番の `/var/www/webdock` は `git pull` ではなく、反映スクリプトでファイルを置いて運用しているので、このPRの内容は**反映スクリプトで置きます(代表者に別途渡します)**。置いたあと、VPS で root:
 
 ```bash
-cd /var/www/webdock && git pull && sudo sh ops/setup-gmp-inbox-user.sh
+cd /var/www/webdock && sudo sh ops/setup-gmp-inbox-user.sh
 ```
 
-   `gmpup`(sudo なし・パスワードなし・鍵だけで入る)と、`/var/data/gmp/inbox/{note,stoc,toc}`(gmpup が書ける)、`_done`/`_error`(root だけ)を作ります。authorized_keys の各行には `restrict` が付きます(scp と、決まった1行のコマンドは使えますが、ポート転送・エージェント転送・端末は使えません)。PC の公開鍵の登録は、各PCで `tools/pc/README-gmp-upload.md` の手順3(`type 鍵.pub | ssh root@VPS "sh …/setup-gmp-inbox-user.sh -"`)をします。
+   - `gmpup` は **SFTP 専用**です(シェルは `/usr/sbin/nologin`、`/etc/ssh/sshd_config.d/gmpup.conf` に `ForceCommand internal-sftp` と `ChrootDirectory /var/data/gmp-in`、ポート転送・X11・端末は禁止)。PC の鍵が漏れても、できるのは `inbox/<PC名>/` にファイルを置くことだけで、`.env` など VPS の他のファイルは見えません。パスワードなし・sudo なし・鍵だけで入り、authorized_keys の各行には `restrict` が付きます。
+   - 閉じ込め先 `/var/data/gmp-in` と `inbox` は root 所有 755(sshd の条件)。`inbox/{note,stoc,toc}` だけ gmpup が書けます。
+   - **`_done` / `_error` / `_work` は、閉じ込めの中の `inbox/` に置き、root だけ(700)にしました**。gmpup からは名前が見えるだけで、中は見えず・書けません。閉じ込めの外に分ける案より、場所を増やさず `inbox-import` の動作(同じフォルダの中の移動=同じファイルシステムでの `rename`)も変わらないので、簡単で安全と判断しました。
+   - sshd の設定を書いたあと、**必ず `sshd -t` で確かめ、失敗したら書いたファイルを元に戻して止まります**(sshd は変更されません)。成功したら `systemctl reload ssh`(または `sshd`。自動で判定)。既に入っている SSH の接続は切れません。
+   - `/etc/ssh/sshd_config` に `Include /etc/ssh/sshd_config.d/*.conf` の行がないときは、案内を出して止まります(sshd_config 本体は書き換えません)。親フォルダ(`/var/data` など)が root 所有でない・他の人が書ける場合も、案内を出して止まります。
+   - PC の公開鍵の登録は、各PCで `tools/pc/README-gmp-upload.md` の手順3(`type 鍵.pub | ssh root@VPS "sh …/setup-gmp-inbox-user.sh -"`)をします。登録後に `sftp gmpup@VPS` で `ls /inbox` が見え、`ssh gmpup@VPS` ではシェルに入れない(`This service allows sftp connections only.`)ことを確かめます。
 
 2. **まず `--dry-run` で確かめる**(何も動かしません):
 
@@ -791,5 +796,5 @@ cd /var/www/webdock && sed "s#@NODE@#$(command -v node)#" ops/cron.d/webdock-inb
 
 `tools/pc/gmp-upload.ps1`(会社PCでは .ps1 のダウンロードがブロックされるので、同じ中身の `gmp-upload.ps1.txt` もあります)と、手順書 `tools/pc/README-gmp-upload.md`。元のファイルは移動・削除せず、送った記録は `_送信済み.txt`、動きの記録は `_送信ログ.txt`。
 
-- テスト: `node test/inbox.test.js`(DB・ネットワーク・実際の取り込み不要。`npm test` にも含む)。管理画面の部分は `node test/admin.test.js`。
+- テスト: `node test/inbox.test.js`(DB・ネットワーク・実際の取り込み不要。`npm test` にも含む)・`node test/setup-inbox.test.js`(設置スクリプト。実際の /etc/ssh は触らず、`SSHD_TEST_CMD` などで差し替え。root で useradd があるときだけ動き、なければスキップ)。管理画面の部分は `node test/admin.test.js`。
 

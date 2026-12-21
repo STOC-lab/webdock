@@ -105,6 +105,13 @@ const ent = (pc, name, ageMin, size = 100) => ({ pc, name, size, mtimeMs: NOW.ge
   eq(arr('PrefEn'), IM.ROMAJI, 'PC側の表(ローマ字)が src/inboxImport.js と同じ');
   eq(fs.readFileSync(path.join(__dirname, '..', 'tools', 'pc', 'gmp-upload.ps1.txt')).equals(fs.readFileSync(path.join(__dirname, '..', 'tools', 'pc', 'gmp-upload.ps1'))), true, 'gmp-upload.ps1.txt は .ps1 と同じ中身');
   eq(fs.readFileSync(path.join(__dirname, '..', 'tools', 'pc', 'gmp-upload.ps1')).subarray(0, 3).toString('hex'), 'efbbbf', 'PC側スクリプトはBOM付きUTF-8(PowerShell 5.1で日本語が化けない)');
+  // 受け取りフォルダの既定(gmpup の閉じ込め先の中)と、PC側が sftp だけで送ること
+  eq(IM.DEFAULT_INBOX, '/var/data/gmp-in/inbox', '受け取りフォルダの既定は閉じ込め先の中');
+  ok(/\$RemoteBase = '\/inbox'/.test(ps), 'PC側: 閉じ込めの中のパス /inbox/<PC名>/ に送る');
+  const psCode = ps.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  ok(/sftp\.exe/.test(psCode) && !/scp\.exe|ssh\.exe/.test(psCode) && /-b \$batch/.test(psCode) && /rename /.test(psCode) && /\.tmp_/.test(psCode) && /ls -l /.test(psCode), 'PC側: ssh/scp は使わず sftp のバッチ(put→rename→ls -l)で送る');
+  ok(/\$stage\.Replace\('\\', '\/'\)/.test(psCode), 'PC側: バッチのローカルパスは / 区切りにする');
+  eq(ps.includes('\r\n') && !/[^\r]\n/.test(ps), true, 'PC側スクリプトは CRLF');
   // cron のひな形
   const cronT = fs.readFileSync(path.join(__dirname, '..', 'ops', 'cron.d', 'webdock-inbox-import.template'), 'utf8');
   ok(/^\*\/15 \* \* \* \* root cd \/var\/www\/webdock && @NODE@ cli\/inbox-import\.js >> \/var\/log\/webdock-inbox-import\.log 2>&1$/m.test(cronT) && !cronT.split('\n').filter((l) => !l.startsWith('#')).join('\n').includes('/usr/bin/node'), 'cron のひな形: node は @NODE@ のプレースホルダ');

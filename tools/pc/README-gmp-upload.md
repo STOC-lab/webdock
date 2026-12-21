@@ -11,7 +11,7 @@ PC の名前は `note`(自宅ノートPC)・`stoc`(会社PC)・`toc`(TOC回線�
 
 ## 0. 先に(1回だけ・VPS側)
 
-VPS で、送り口専用のユーザーと受け取りフォルダを作ります(手順は README.md の「自動取り込み」の節)。これは1回だけ。すでに済んでいれば飛ばします。
+VPS で、送り口専用のユーザー(SFTP 専用・シェルなし)と受け取りフォルダを作ります(手順は README.md の「自動取り込み」の節)。これは1回だけ。すでに済んでいれば飛ばします。
 
 ## 1. PowerShell を開く
 
@@ -44,13 +44,21 @@ type "$env:USERPROFILE\.ssh\gmpup.pub" | ssh root@162.43.32.37 "sh /var/www/webd
 
 `鍵を登録しました。`(または `この鍵はすでに登録されています。`)と出れば成功です。
 
-次に、送れることを確かめます(`ok` と、受け取りフォルダの一覧が出れば成功)。
+次に、**送れることを確かめます**。2つとも貼って Enter します。
+
+(1) SFTP で入れること(`sftp>` と出たら、`ls /inbox` と打って Enter → `note` `stoc` `toc` が見えれば成功。`exit` で出ます):
 
 ```powershell
-ssh -i "$env:USERPROFILE\.ssh\gmpup" -o BatchMode=yes -o StrictHostKeyChecking=accept-new gmpup@162.43.32.37 "echo ok; ls /var/data/gmp/inbox"
+sftp -i "$env:USERPROFILE\.ssh\gmpup" -o BatchMode=yes -o StrictHostKeyChecking=accept-new gmpup@162.43.32.37
 ```
 
-初めて接続するときに VPS を覚えさせる(`accept-new`)ため、`Warning: Permanently added …` と出ますが、正常です。
+(2) シェルには入れないこと(`This service allows sftp connections only.` と出て、すぐ切れれば正常です。コマンドが打てる画面になったら**異常**なので、そのまま連絡してください):
+
+```powershell
+ssh -i "$env:USERPROFILE\.ssh\gmpup" -o BatchMode=yes gmpup@162.43.32.37
+```
+
+初めて接続するときに VPS を覚えさせる(`accept-new`)ため、`Warning: Permanently added …` と出ますが、正常です。送り口(gmpup)は、SFTP だけで、VPS の `/var/data/gmp-in` の中(PC からは `/inbox/` に見える)にファイルを置くことしかできません。
 
 ## 4. スクリプトを置く
 
@@ -158,6 +166,7 @@ sed -i '/gmp-upload-PC名/d' /home/gmpup/.ssh/authorized_keys
 | --- | --- |
 | `Permission denied (publickey)` | 手順3の公開鍵の登録がまだ、または別の鍵を登録した。手順3をもう一度 |
 | `鍵のファイルが見つかりません` | `$KeyFile` の場所に鍵がない。手順2をもう一度(日本語のユーザー名のときは手順2の注意) |
-| `scp.exe が見つかりません` | Windows の「設定 → アプリ → オプション機能」で「OpenSSH クライアント」を追加 |
+| `sftp.exe が見つかりません` | Windows の「設定 → アプリ → オプション機能」で「OpenSSH クライアント」を追加 |
 | `VPS上の大きさが違います` | 送信中に途切れた。次回(30分後)に自動でやり直します |
+| `sftp が失敗しました` と `Couldn't rename`(同じ名前がまだ VPS にある) | 前に送ったファイルがまだ取り込み待ち。取り込まれたあとの次回に自動で通ります |
 | 何も送られない | 最終更新から15分たっていない、または `_送信済み.txt` に載っている。`_送信ログ.txt` を見る |
