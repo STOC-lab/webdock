@@ -237,6 +237,11 @@ allowed.forEach(ip => ok(isBlockedIp(ip)===false, 'should allow '+ip));
   process.stdout.write(su.stdout || '');
   ok(su.status === 0, 'setup-inbox.test.js が通る');
 
+  // ---- 食べログ・HPB の TSV の取り込みと振り分け(src/sourceListings.js・cli/source-import.js) ----
+  const so = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'source.test.js')], { encoding: 'utf8' });
+  process.stdout.write(so.stdout || '');
+  ok(so.status === 0, 'source.test.js が通る');
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })();

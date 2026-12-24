@@ -54,7 +54,7 @@ try {
   eq(sh(`getent passwd ${user} | cut -d: -f7`).endsWith('nologin'), true, 'シェルは nologin');
   eq(stat(chroot), 'root:root 755', '閉じ込め先は root 755');
   eq(stat(path.join(chroot, 'inbox')), 'root:root 755', 'inbox は root 755(gmpup は書けない)');
-  for (const pc of ['note', 'stoc', 'toc']) eq(stat(path.join(chroot, 'inbox', pc)), `${user}:${user} 755`, `${pc} は gmpup が書ける`);
+  for (const pc of ['note', 'stoc', 'toc', 'tabelog', 'hpb']) eq(stat(path.join(chroot, 'inbox', pc)), `${user}:${user} 755`, `${pc} は gmpup が書ける`);
   for (const d of ['_done', '_error', '_work']) eq(stat(path.join(chroot, 'inbox', d)), 'root:root 700', `${d} は root だけ`);
   const ak = path.join(sh(`getent passwd ${user} | cut -d: -f6`), '.ssh', 'authorized_keys');
   eq(fs.readFileSync(ak, 'utf8'), 'restrict ssh-ed25519 AAAAkey1 gmp-upload-note\n', '鍵に restrict が付く');

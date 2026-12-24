@@ -1,10 +1,10 @@
 'use strict';
 /**
- * PCから届いた gmp_*.csv を、倉庫へ自動で取り込む(cron で15分ごと。ops/cron.d/webdock-inbox-import.template)。
+ * PCから届いた gmp_*.csv・tabelog_*.tsv・hpb_*.tsv を、倉庫へ自動で取り込む(cron で15分ごと。ops/cron.d/webdock-inbox-import.template)。
  *   node cli/inbox-import.js [--dry-run] [--min-free-mb 1500] [--max-files 5] [--keep-days 30]
  *
  *   受け取りフォルダ: 環境変数 WAREHOUSE_INBOX_DIR(既定 /var/data/gmp-in/inbox)の下の <PC名>/(note / stoc / toc など)
- *   対象: gmp_*.csv と gmp_*.zip。ドットで始まるファイル(送信中の .tmp_)と、最終更新から2分以内のファイルは触らない。
+ *   対象: gmp_*.csv と gmp_*.zip、tabelog_*.tsv、hpb_*.tsv(tabelog / hpb は cli/source-import.js で掲載の表へ)。ドットで始まるファイル(送信中の .tmp_)と、最終更新から2分以内のファイルは触らない。
  *   1ファイルずつ、古い順に cli/warehouse-import.js(営業管理とのひも付けも含む既存の取り込み)を子プロセスで実行する。
  *   ひも付けはファイルごとに行われる(既存CLIに「ひも付けだけ後回し」の指定はないため。既存の動作は変えない)。
  *   取り込めたら _done/<YYYYMMDD>/<PC名>__<名前>、失敗したら _error/<PC名>__<名前> へ移す(自動ではやり直さない。管理画面の「もう一度取り込む」で戻す)。
@@ -46,7 +46,7 @@ function parseArgs(argv) {
   return o;
 }
 
-/** /proc を見て、cli/warehouse-import.js が動いているか(管理画面の取り込みも同じ子プロセスなのでここで分かる)。この実行の自分自身は数えない(自分の子は、1ファイル終わってから次を始める間は動いていない) */
+/** /proc を見て、cli/warehouse-import.js か cli/source-import.js が動いているか(管理画面の取り込みも同じ子プロセスなのでここで分かる)。この実行の自分自身は数えない(自分の子は、1ファイル終わってから次を始める間は動いていない) */
 function importRunning(procDir = '/proc') {
   let ents;
   try { ents = fs.readdirSync(procDir); } catch { return false; }
@@ -54,7 +54,7 @@ function importRunning(procDir = '/proc') {
     if (!/^\d+$/.test(e) || Number(e) === process.pid) continue;
     try {
       const cmd = fs.readFileSync(path.join(procDir, e, 'cmdline'), 'utf8').split('\0');
-      if (cmd.some((x) => /(^|[\/\\])cli[\/\\]warehouse-import\.js$/.test(x))) return true;
+      if (cmd.some((x) => /(^|[\/\\])cli[\/\\](warehouse|source)-import\.js$/.test(x))) return true;
     } catch { /* 終わったプロセス・読めないプロセスは無視 */ }
   }
   return false;
@@ -64,8 +64,14 @@ function memAvailableMb() {
   try { return IM.parseMemAvailableMb(fs.readFileSync('/proc/meminfo', 'utf8')); } catch { return null; }
 }
 
-/** cli/warehouse-import.js を子プロセスで実行して、出力の行と終了コードを返す */
-function runImport({ root, pattern }) {
+/** 種類ごとの取り込みコマンドの引数(GBP は今までと同じ) */
+function importArgs({ root, pattern, kind }) {
+  if (kind === 'tabelog' || kind === 'hpb') return [path.join(__dirname, 'source-import.js'), '--source', kind, '--file', path.join(root, pattern)];
+  return [path.join(__dirname, 'warehouse-import.js'), '--root', root, '--pattern', pattern];
+}
+
+/** 取り込みを子プロセスで実行して、出力の行と終了コードを返す */
+function runImport(job) {
   return new Promise((resolve) => {
     const lines = [];
     let rest = '';
@@ -77,7 +83,7 @@ function runImport({ root, pattern }) {
     };
     let child;
     try {
-      child = spawn(process.execPath, [path.join(__dirname, 'warehouse-import.js'), '--root', root, '--pattern', pattern], {
+      child = spawn(process.execPath, importArgs(job), {
         cwd: path.join(__dirname, '..'), env: process.env, stdio: ['ignore', 'pipe', 'pipe'], shell: false,
       });
     } catch (e) { return resolve({ code: null, lines: ['起動できませんでした: ' + e.message] }); }
@@ -109,5 +115,5 @@ async function main() {
   return r.failed ? 1 : 0;
 }
 
-module.exports = { parseArgs, importRunning, memAvailableMb, runImport, LOCK_PATH };
+module.exports = { parseArgs, importRunning, memAvailableMb, importArgs, runImport, LOCK_PATH };
 if (require.main === module) main().then((c) => process.exit(c)).catch((e) => { console.error('エラー: ' + e.message); process.exit(1); });

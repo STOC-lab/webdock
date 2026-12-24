@@ -1,5 +1,5 @@
-﻿# gmp-upload.ps1 ― gmp.exe が作った gmp_*.csv を、VPS の受け取りフォルダへ sftp で自動で送る(PowerShell 5.1 で動きます)
-#   元のファイルは動かしません(移動も削除もしません)。送った記録は $SrcDir\_送信済み.txt、動きの記録は $SrcDir\_送信ログ.txt。
+﻿# gmp-upload.ps1 ― gmp.exe が作った gmp_*.csv(と食べログ tabelog_*.tsv・HPB hpb_*.tsv)を、VPS の受け取りフォルダへ sftp で自動で送る(PowerShell 5.1 で動きます)
+#   元のファイルは動かしません(移動も削除もしません)。送った記録は各フォルダの _送信済み.txt、動きの記録は各フォルダの _送信ログ.txt。
 #   ※このファイルは「BOM付きUTF-8」で保存されています。メモ帳で開き直して保存するときも、文字コードは「UTF-8(BOM付き)」のままにしてください。
 #   使い方は README-gmp-upload.md を見てください。タスクスケジューラから30分ごとに動かします。
 
@@ -9,13 +9,24 @@ $PcName        = 'note'                                    # このPCの名前: 
 $KeyFile       = Join-Path $env:USERPROFILE '.ssh\gmpup'   # 秘密鍵(README の手順で作ったもの)
 $VpsHost       = 'gmpup@162.43.32.37'                      # 送り先(ユーザー@VPSのアドレス)
 $MinAgeMinutes = 15                                        # 最終更新からこの分数がたったファイルだけ送る(書き込み中を避けるため)
+
+# 複数のフォルダを送るときだけ、下の $Sources に書きます。書いたときは、上の $SrcDir は使いません(@() のままなら、今までどおり $SrcDir の gmp_*.csv を送ります)
+#   Dir=送るファイルがあるフォルダ / Pattern=gmp_*.csv・tabelog_*.tsv・hpb_*.tsv / Remote=送り先(/inbox/note・stoc・toc・tabelog・hpb)
+# $Sources = @(
+#   @{ Dir = 'H:\自動化実行プログラム\GMAP';             Pattern = 'gmp_*.csv';     Remote = '/inbox/stoc' }
+#   @{ Dir = 'H:\自動化実行プログラム\自社HPB\bty_csv'; Pattern = 'hpb_*.tsv';     Remote = '/inbox/hpb' }
+#   @{ Dir = 'C:\tabelog\out';                          Pattern = 'tabelog_*.tsv'; Remote = '/inbox/tabelog' }
+# )
+$Sources = @()
 # =========================================
 
 $ErrorActionPreference = 'Continue'
 $RemoteBase = '/inbox'                                     # VPS側は SFTP 専用+フォルダに閉じ込めなので、パスは /inbox/<PC名>/ になる
 $StageDir   = Join-Path $env:ProgramData 'gmp-upload'      # 送る前に英数字の名前でコピーを置く場所(日本語の名前をsftpに渡さないため)。バッチファイルもここに作る
-$SentFile   = Join-Path $SrcDir '_送信済み.txt'
-$LogFile    = Join-Path $SrcDir '_送信ログ.txt'
+# 後方互換: $Sources が空なら、今までの $SrcDir / $PcName の1フォルダ
+$Sources = @($Sources | Where-Object { $_ })
+if ($Sources.Count -eq 0) { $Sources = @(@{ Dir = $SrcDir; Pattern = 'gmp_*.csv'; Remote = ($RemoteBase + '/' + $PcName) }) }
+$LogFile    = Join-Path $Sources[0].Dir '_送信ログ.txt'
 $Utf8       = New-Object System.Text.UTF8Encoding($false)
 $Inv        = [System.Globalization.CultureInfo]::InvariantCulture
 
@@ -34,20 +45,25 @@ function Write-Log([string]$msg) {
     Write-Host $line
 }
 
-# VPSへ送る名前: 英数字・_・-・. だけならそのまま。日本語などが入っていたら gmp_<県のローマ字>_<日時>.csv にする
+# VPSが受け取る名前の形(先頭と拡張子の組)
+$Accepted = '^(gmp_.+\.csv|tabelog_.+\.tsv|hpb_.+\.tsv)$'
+
+# VPSへ送る名前: 英数字・_・-・. だけならそのまま。日本語などが入っていたら <gmp|tabelog|hpb>_<県のローマ字>_<日時>.<csv|tsv> にする
 function Get-SafeName($file) {
     $name = $file.Name
-    if ($name -cmatch '^gmp_[A-Za-z0-9_.-]+\.csv$' -and -not $name.Contains('..')) { return $name }
+    if ($name -cmatch '^(gmp_[A-Za-z0-9_.-]+\.csv|(tabelog|hpb)_[A-Za-z0-9_.-]+\.tsv)$' -and -not $name.Contains('..')) { return $name }
     $stamp = $file.LastWriteTime.ToString('yyyyMMdd-HHmmss', $Inv)
-    if ($name -match '^gmp_(.+?)_(.+)\.csv$') {
-        $i = [array]::IndexOf($PrefJa, $Matches[1])
-        if ($i -ge 0) {
-            $rest = $Matches[2]
-            if ($rest -cmatch '^[A-Za-z0-9_-]+$') { return 'gmp_' + $PrefEn[$i] + '_' + $rest + '.csv' }
-            return 'gmp_' + $PrefEn[$i] + '_' + $stamp + '.csv'
-        }
+    $kind = 'gmp'; $ext = '.csv'
+    if ($name -match '^(tabelog|hpb)_') { $kind = $Matches[1].ToLowerInvariant(); $ext = '.tsv' }
+    $pref = ''; $rest = ''
+    if ($name -match '^(?:gmp|tabelog|hpb)_(.+?)_(.+)\.(?:csv|tsv)$') { $pref = $Matches[1]; $rest = $Matches[2] }
+    elseif ($name -match '^(?:tabelog|hpb)_(.+)\.tsv$') { $pref = $Matches[1] }
+    $i = [array]::IndexOf($PrefJa, $pref)
+    if ($i -ge 0) {
+        if ($rest -cmatch '^[A-Za-z0-9_-]+$') { return $kind + '_' + $PrefEn[$i] + '_' + $rest + $ext }
+        return $kind + '_' + $PrefEn[$i] + '_' + $stamp + $ext
     }
-    return 'gmp_x_' + $stamp + '_' + $file.Length + '.csv'
+    return $kind + '_x_' + $stamp + '_' + $file.Length + $ext
 }
 
 function Get-Key($file) {
@@ -63,12 +79,18 @@ if (-not $created) { Write-Log '前回の送信がまだ動いているので、
 $sentNow = 0; $failNow = 0; $exitCode = 0
 try {
     if ($PcName -notmatch '^[a-z0-9][a-z0-9_-]{0,30}$') { Write-Log ('PC名が正しくありません: ' + $PcName); exit 1 }
-    if (-not (Test-Path -LiteralPath $SrcDir)) { Write-Log ('gmp の出力フォルダが見つかりません: ' + $SrcDir); exit 1 }
     if (-not (Test-Path -LiteralPath $KeyFile)) { Write-Log ('鍵のファイルが見つかりません: ' + $KeyFile); exit 1 }
     foreach ($exe in 'sftp.exe') {
         if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { Write-Log ($exe + ' が見つかりません(Windows の設定で「OpenSSH クライアント」を追加してください)。'); exit 1 }
     }
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+
+    foreach ($src in $Sources) {
+    # 記録はフォルダごと
+    if (-not $src.Dir -or -not (Test-Path -LiteralPath $src.Dir)) { Write-Log ('送るフォルダが見つかりません: ' + $src.Dir); $exitCode = 1; continue }
+    $LogFile  = Join-Path $src.Dir '_送信ログ.txt'
+    $SentFile = Join-Path $src.Dir '_送信済み.txt'
+    if ($src.Remote -cnotmatch '^/inbox/[a-z0-9][a-z0-9_-]{0,30}$') { Write-Log ('送り先(Remote)が正しくありません: ' + $src.Remote); $exitCode = 1; continue }
 
     # 送信済みの記録(ファイル名<TAB>大きさ<TAB>更新日時<TAB>送った名前)
     $sent = @{}
@@ -80,18 +102,18 @@ try {
     }
 
     $limit = (Get-Date).AddMinutes(-$MinAgeMinutes)
-    $targets = @(Get-ChildItem -LiteralPath $SrcDir -Filter 'gmp_*.csv' -File |
-        Where-Object { $_.LastWriteTime -le $limit -and $_.Length -gt 0 -and -not $sent.ContainsKey((Get-Key $_)) } |
+    $targets = @(Get-ChildItem -LiteralPath $src.Dir -Filter $src.Pattern -File |
+        Where-Object { $_.Name -match $Accepted -and $_.LastWriteTime -le $limit -and $_.Length -gt 0 -and -not $sent.ContainsKey((Get-Key $_)) } |
         Sort-Object LastWriteTime)
-    if ($targets.Count -eq 0) { Write-Log '送るファイルはありません。'; exit 0 }
+    if ($targets.Count -eq 0) { Write-Log ('送るファイルはありません。(' + $src.Pattern + ')'); continue }
     Write-Log ('送るファイル ' + $targets.Count + '件(古い順に送ります)')
 
     $sftpOpt = @('-i', $KeyFile, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=30')
     $consecutiveFail = 0
     foreach ($f in $targets) {
         $safe = Get-SafeName $f
-        $tmpRemote = $RemoteBase + '/' + $PcName + '/.tmp_' + $safe
-        $finRemote = $RemoteBase + '/' + $PcName + '/' + $safe
+        $tmpRemote = $src.Remote + '/.tmp_' + $safe
+        $finRemote = $src.Remote + '/' + $safe
         $stage = Join-Path $StageDir $safe
         $batch = Join-Path $StageDir 'put.batch'
         $ok = $false
@@ -128,13 +150,14 @@ try {
             $rec = (Get-Key $f) + "`t" + $safe + "`r`n"
             [System.IO.File]::AppendAllText($SentFile, $rec, $Utf8)
             $sentNow++; $consecutiveFail = 0
-            Write-Log ('送信OK: ' + $f.Name + ' → ' + $PcName + '/' + $safe + ' (' + [math]::Round($f.Length / 1MB, 1) + ' MB)')
+            Write-Log ('送信OK: ' + $f.Name + ' → ' + $src.Remote + '/' + $safe + ' (' + [math]::Round($f.Length / 1MB, 1) + ' MB)')
         } else {
             $failNow++; $consecutiveFail++
-            if ($consecutiveFail -ge 3) { Write-Log '3回続けて失敗したので、今回は終わります(次回やり直します)。'; break }
+            if ($consecutiveFail -ge 3) { Write-Log '3回続けて失敗したので、このフォルダは今回は終わります(次回やり直します)。'; break }
         }
     }
-    Write-Log ('終了: 送信OK ' + $sentNow + '件 / 失敗 ' + $failNow + '件')
+    Write-Log ('終了(' + $src.Pattern + '): 送信OK ' + $sentNow + '件 / 失敗 ' + $failNow + '件(合計)')
+    }
     if ($failNow -gt 0) { $exitCode = 1 }
 } finally {
     if ($created) { $mutex.ReleaseMutex() }

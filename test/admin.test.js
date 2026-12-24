@@ -49,6 +49,7 @@ async function boot(opts = {}) {
   let statsCalls = 0;
   const r = registerAdminWarehouse(app, {
     password: PASS, allowIps: '203.0.113.10', secret: 'test-secret', jobs, uploadDir, exportDir, inboxDir, inboxLog, lastFormFile: path.join(tmp, 'lastform-' + (++bootSeq) + '.json'),
+    listingStats: async () => [{ source: 'tabelog', label: '食べログ', ready: true, total: 1234, recent: 56, prefs: [{ prefecture: '兵庫県', n: 1000 }] }, { source: 'hpb', label: 'HPB', ready: false, total: 0, recent: 0, prefs: [] }],
     statsStore: null, nightStore: { schedule: async () => ({ start: 22, end: 6, enabled: true, from: null, tableReady: true }), save: async () => {}, stats: async () => ({ since: '2026-01-01 22:00:00', totals: {}, rows: [], reasons: [] }) }, queryStats: async () => { statsCalls++; return { total: 3, rows: [{ prefecture: '兵庫県', total: 3, web: 2, linked: 1, form: 1, sizeChecked: 0, small: 0, large: 0 }], sizeAvailable: true }; },
     ...opts,
   });
@@ -786,6 +787,8 @@ function multipart(fields, files) {
       fs.writeFileSync(c.inboxLog, recs.join('\n') + '\nこわれた行\n');
       const html = await (await c.req(BASE + '/import', { headers: { cookie } })).text();
       ok(html.includes('自動取り込みの記録'), '取り込み画面に「自動取り込みの記録」の節がある');
+      ok(html.includes('食べログ・HPBの掲載') && html.includes('1,234件') && html.includes('直近7日で初めて見つかった掲載 56件') && html.includes('まだしていません') && html.includes('warehouse_migrate_016.sql'), '食べログ・HPBの掲載の集計と、名寄せがまだの表示');
+      ok(html.includes('<th>種類</th>') && html.includes('<td>GBP</td>'), '種類の列');
       ok(html.includes('gmp_osaka_20261217-135015.csv') && html.includes('大阪府'), '待ちファイル: 名前と県(ローマ字から)');
       ok(html.includes('gmp_奈良県_20261218-031308.csv') && html.includes('届いたばかり'), '待ちファイル: 日本語名・届いたばかりの表示');
       ok(!html.includes('.tmp_gmp_hyogo_x.csv'), '待ちファイル: ドット始まりは出さない');

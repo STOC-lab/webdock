@@ -26,6 +26,7 @@ const WS = require('./warehouseSends');
 const { createJobRunner } = require('./adminJobs');
 const replaceCand = require('./replaceCandidates');
 const inboxImport = require('./inboxImport');
+const sourceListings = require('./sourceListings');
 const { createStatsRefresher, makeSnapshotStore, validators: statsValidators } = require('./adminStats');
 
 const BASE = '/admin/warehouse';
@@ -475,6 +476,23 @@ function createDefaultStatsStore() {
 }
 
 // ---- 夜間フォーム探し(設定の読み書きと集計) ----
+/** 食べログ・HPB の掲載の集計(取り込み画面用)。画面を開くたびに数え直さないよう5分覚えておく */
+function createDefaultListingStats() {
+  let pool = null, cache = null;
+  return async function listingStats() {
+    if (cache && Date.now() - cache.at < 5 * 60 * 1000) return cache.value;
+    if (!pool) {
+      pool = require('mysql2/promise').createPool({
+        host: process.env.WH_DB_HOST || '127.0.0.1', port: Number(process.env.WH_DB_PORT || 3306),
+        user: process.env.WH_DB_USER, password: process.env.WH_DB_PASS, charset: 'utf8mb4', connectionLimit: 1,
+      });
+    }
+    const value = await sourceListings.listingStats(pool);
+    if (value.every((s) => s.ready)) cache = { at: Date.now(), value };
+    return value;
+  };
+}
+
 function createDefaultNightStore() {
   let pool = null;
   const night = require('./nightGuard');
@@ -548,6 +566,7 @@ function registerAdminWarehouse(app, deps = {}) {
   const inboxLog = path.resolve(deps.inboxLog || process.env.WAREHOUSE_INBOX_LOG || inboxImport.DEFAULT_LOG);
   const queryStats = deps.queryStats || createDefaultQueryStats();
   const nightStore = deps.nightStore || createDefaultNightStore();
+  const listingStats = deps.listingStats || createDefaultListingStats();
   let pagePool = null;
   const listPages = deps.listPages || (async (q) => {
     if (!pagePool) pagePool = require('./stocBatch').createStocPool();
@@ -823,20 +842,31 @@ function registerAdminWarehouse(app, deps = {}) {
 
   // ===== 取り込み(アップロード) =====
   // 自動取り込みの記録(直近50件)・待っているファイル・失敗して _error にあるファイル
-  function inboxData() {
+  // 食べログ・HPB の掲載の集計。数えられなくても取り込み画面は出す(5秒で打ち切る)
+  async function listingData() {
+    let timer;
+    try {
+      const value = await Promise.race([listingStats(), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), 5000); })]);
+      return { listings: value };
+    } catch (e) {
+      console.warn('[admin] 掲載の集計を読めませんでした: ' + e.message);
+      return { listings: null };
+    } finally { clearTimeout(timer); }
+  }
+  async function inboxData() {
     const nowMs = now().getTime();
     const waiting = inboxImport.scanInbox(inboxDir)
       .sort((a, b) => a.mtimeMs - b.mtimeMs)
-      .map((e) => ({ ...e, prefecture: inboxImport.prefectureFromName(e.name), fresh: nowMs - e.mtimeMs <= inboxImport.MIN_AGE_MS }));
-    const errors = inboxImport.listErrorFiles(inboxDir).map((e) => ({ ...e, prefecture: inboxImport.prefectureFromName(e.name) }));
+      .map((e) => ({ ...e, kindLabel: inboxImport.KIND_LABELS[inboxImport.kindOfName(e.name)], prefecture: inboxImport.prefectureFromName(e.name), fresh: nowMs - e.mtimeMs <= inboxImport.MIN_AGE_MS }));
+    const errors = inboxImport.listErrorFiles(inboxDir).map((e) => ({ ...e, kindLabel: inboxImport.KIND_LABELS[inboxImport.kindOfName(e.name)], prefecture: inboxImport.prefectureFromName(e.name) }));
     const records = inboxImport.readLogTail(inboxLog, 50).map(inboxImport.viewRecord);
-    return { inbox: { waiting, errors, records } };
+    return { inbox: { waiting, errors, records }, ...(await listingData()) };
   }
-  router.get('/import', wrap((req, res) => page(req, res, 'import', { nav: 'import', maxFiles: MAX_UPLOAD_FILES, maxMb: MAX_UPLOAD_BYTES / 1024 / 1024, ...inboxData() })));
+  router.get('/import', wrap(async (req, res) => page(req, res, 'import', { nav: 'import', maxFiles: MAX_UPLOAD_FILES, maxMb: MAX_UPLOAD_BYTES / 1024 / 1024, ...(await inboxData()) })));
   // 失敗して _error にあるファイルを、受け取りフォルダに戻すだけ(次の自動取り込みで取り込む)。CSRFは上の共通の確認で済み
-  router.post('/inbox/retry', wrap((req, res) => {
+  router.post('/inbox/retry', wrap(async (req, res) => {
     const r = inboxImport.requeueError(inboxDir, String((req.body && req.body.name) || ''));
-    return page(req, res, 'import', { nav: 'import', maxFiles: MAX_UPLOAD_FILES, maxMb: MAX_UPLOAD_BYTES / 1024 / 1024, ...inboxData(), ...(r.ok ? { notice: r.message } : { error: r.message }) }, r.ok ? 200 : 400);
+    return page(req, res, 'import', { nav: 'import', maxFiles: MAX_UPLOAD_FILES, maxMb: MAX_UPLOAD_BYTES / 1024 / 1024, ...(await inboxData()), ...(r.ok ? { notice: r.message } : { error: r.message }) }, r.ok ? 200 : 400);
   }));
 
   const storage = multer.diskStorage({
@@ -879,7 +909,7 @@ function registerAdminWarehouse(app, deps = {}) {
     });
   });
   async function handleUpload(req, res, err) {
-    const fail = async (msg, status) => { rmDir(req._upDir); return page(req, res, 'import', { nav: 'import', error: msg, maxFiles: MAX_UPLOAD_FILES, maxMb: MAX_UPLOAD_BYTES / 1024 / 1024, ...inboxData() }, status || 400); };
+    const fail = async (msg, status) => { rmDir(req._upDir); return page(req, res, 'import', { nav: 'import', error: msg, maxFiles: MAX_UPLOAD_FILES, maxMb: MAX_UPLOAD_BYTES / 1024 / 1024, ...(await inboxData()) }, status || 400); };
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') return fail(`ファイルが大きすぎます(1ファイル ${MAX_UPLOAD_BYTES / 1024 / 1024}MBまで)。大きいときはZIPにまとめるか、分けてください。`);
       if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') return fail(`ファイルが多すぎます(${MAX_UPLOAD_FILES}個まで)。ZIPにまとめてください。`);
@@ -911,7 +941,7 @@ function registerAdminWarehouse(app, deps = {}) {
       const r = jobs.start({ title: `取り込み${dry ? '(試し取り込み・倉庫には書き込まない)' : ''}: ${path.basename(dir)}(${csvCount}ファイル)`, args, meta: { uploadDir: dir } });
       if (!r.ok) {
         rmDir(dir);
-        return page(req, res, 'import', { nav: 'import', error: r.message, runningId: r.runningId, maxFiles: MAX_UPLOAD_FILES, maxMb: MAX_UPLOAD_BYTES / 1024 / 1024, ...inboxData() }, 409);
+        return page(req, res, 'import', { nav: 'import', error: r.message, runningId: r.runningId, maxFiles: MAX_UPLOAD_FILES, maxMb: MAX_UPLOAD_BYTES / 1024 / 1024, ...(await inboxData()) }, 409);
       }
       return res.redirect(303, `${BASE}/jobs/${r.id}`);
     } catch (e) {

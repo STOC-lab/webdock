@@ -2,8 +2,9 @@
 
 /**
  * 自動取り込み(cli/inbox-import.js)の中身。
- *   PC(自宅・会社・TOC回線)から送られてきた gmp_*.csv を、1ファイルずつ・メモリに余裕があるときだけ倉庫へ取り込む。
- *   受け取りフォルダ: <inbox>/<PC名>/gmp_*.csv(.zip)。取り込めたら <inbox>/_done/<YYYYMMDD>/<PC名>__<名前>、失敗したら <inbox>/_error/<PC名>__<名前> へ移す。
+ *   PC(自宅・会社・TOC回線)から送られてきた gmp_*.csv・tabelog_*.tsv・hpb_*.tsv を、1ファイルずつ・メモリに余裕があるときだけ取り込む。
+ *   取り込み方はファイル名で決める(gmp_ → cli/warehouse-import.js、tabelog_ / hpb_ → cli/source-import.js)。
+ *   受け取りフォルダ: <inbox>/<PC名>/(tabelog・hpb という名前のフォルダでもよい)。取り込めたら <inbox>/_done/<YYYYMMDD>/<PC名>__<名前>、失敗したら <inbox>/_error/<PC名>__<名前> へ移す。
  *
  *   この中は「選び方・名前・判定」の純粋な関数と、道具(子プロセス・メモリ・時計・ロック)を差し込める run() だけ。
  *   管理画面(src/adminWarehouse.js)も、記録・待ちファイル・やり直しの関数をここから使う。
@@ -19,8 +20,14 @@ const MIN_AGE_MS = 2 * 60 * 1000; // 最終更新から2分以内のファイル
 const DEFAULTS = { minFreeMb: 1500, maxFiles: 5, keepDays: 30 };
 const PC_NAME = /^[a-z0-9][a-z0-9_-]{0,30}$/; // PC名のフォルダ(note / stoc / toc など)
 const SPECIAL_DIRS = new Set(['_done', '_error', '_work']);
-// 受け取る名前: gmp_ で始まる .csv / .zip。ドット始まり(.tmp_ で送信中)・区切り文字・ワイルドカード・制御文字・".." は不可
-const TARGET = /^gmp_[^\/\\*?\u0000-\u001f\u007f]+\.(csv|zip)$/i;
+// 受け取る名前: gmp_ の .csv / .zip、tabelog_ / hpb_ の .tsv。ドット始まり(.tmp_ で送信中)・区切り文字・ワイルドカード・制御文字・".." は不可
+const BODY = '[^\\/\\\\*?\\u0000-\\u001f\\u007f]+';
+const TARGETS = [
+  ['gbp', new RegExp(`^gmp_${BODY}\\.(csv|zip)$`, 'i')],
+  ['tabelog', new RegExp(`^tabelog_${BODY}\\.tsv$`, 'i')],
+  ['hpb', new RegExp(`^hpb_${BODY}\\.tsv$`, 'i')],
+];
+const KIND_LABELS = { gbp: 'GBP', tabelog: '食べログ', hpb: 'HPB' };
 const MAX_NAME = 150;
 
 // PC側スクリプト(tools/pc/gmp-upload.ps1)は、日本語のファイル名を ASCII にして送る(例: gmp_大阪府_日時.csv → gmp_osaka_日時.csv)。
@@ -30,9 +37,9 @@ const ROMAJI = ['hokkaido', 'aomori', 'iwate', 'miyagi', 'akita', 'yamagata', 'f
   'tottori', 'shimane', 'okayama', 'hiroshima', 'yamaguchi', 'tokushima', 'kagawa', 'ehime', 'kochi', 'fukuoka', 'saga', 'nagasaki', 'kumamoto', 'oita', 'miyazaki', 'kagoshima', 'okinawa'];
 const ROMAJI_TO_PREF = new Map(ROMAJI.map((r, i) => [r, PREFECTURES[i]]));
 
-/** ファイル名から県名を読む(gmp_<県名か ローマ字>_…)。分からなければ '' */
+/** ファイル名から県名を読む(gmp_ / tabelog_ / hpb_ の後の <県名か ローマ字>_…)。分からなければ '' */
 function prefectureFromName(name) {
-  const m = /^gmp_([^_]+)_/i.exec(String(name || '').normalize('NFC'));
+  const m = /^(?:gmp|tabelog|hpb)_([^_]+)_/i.exec(String(name || '').normalize('NFC'));
   if (!m) return '';
   const k = m[1];
   if (PREFECTURES.includes(k)) return k;
@@ -42,12 +49,15 @@ function prefectureFromName(name) {
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
 
-/** 受け取る名前か(ドット始まり・怪しい文字・長すぎる名前は不可) */
-function isTargetName(name) {
+/** ファイル名から取り込み方を決める: 'gbp' | 'tabelog' | 'hpb'。受け取らない名前(ドット始まり・怪しい文字・長すぎる名前を含む)は null */
+function kindOfName(name) {
   const n = String(name || '');
-  if (!n || n.length > MAX_NAME || n.startsWith('.') || n.includes('..')) return false;
-  return TARGET.test(n);
+  if (!n || n.length > MAX_NAME || n.startsWith('.') || n.includes('..')) return null;
+  const hit = TARGETS.find(([, rx]) => rx.test(n));
+  return hit ? hit[0] : null;
 }
+/** 受け取る名前か */
+function isTargetName(name) { return kindOfName(name) !== null; }
 function isPcName(name) { return PC_NAME.test(String(name || '')) && !SPECIAL_DIRS.has(name); }
 
 /**
@@ -76,7 +86,7 @@ function parseMemAvailableMb(text) {
 /** メモリが足りているか。読めない(null)ときは安全側で「足りない」 */
 function memoryOk(availMb, minFreeMb) { return availMb !== null && availMb !== undefined && availMb >= minFreeMb; }
 
-/** warehouse-import の出力から、最後の「取り込み結果JSON: {...}」を読む。なければ・壊れていれば null */
+/** warehouse-import / source-import の出力から、最後の「取り込み結果JSON: {...}」を読む。なければ・壊れていれば null */
 function parseResultLine(lines) {
   const arr = Array.isArray(lines) ? lines : [];
   for (let i = arr.length - 1; i >= 0; i--) {
@@ -85,7 +95,7 @@ function parseResultLine(lines) {
     try {
       const o = JSON.parse(m[1]);
       const n = (k) => (Number.isFinite(Number(o[k])) ? Number(o[k]) : 0);
-      return { files: n('files'), rows: n('rows'), cid: n('cid'), phone: n('phone'), exact: n('exact'), held: n('held'), inserted: n('inserted'), skipped: n('skipped'), errors: n('errors'), dryRun: !!o.dryRun };
+      return { files: n('files'), rows: n('rows'), cid: n('cid'), phone: n('phone'), exact: n('exact'), held: n('held'), inserted: n('inserted'), updated: n('updated'), skipped: n('skipped'), errors: n('errors'), dryRun: !!o.dryRun, message: String(o.message || '').slice(0, 200) };
     } catch { return null; }
   }
   return null;
@@ -100,7 +110,7 @@ function judgeResult({ code, lines }) {
   const r = parseResultLine(lines);
   if (code !== 0) return { ok: false, reason: `終了コード ${code === null ? '(強制終了)' : code}`, result: r };
   if (!r) return { ok: false, reason: '取り込み結果が出力されませんでした', result: null };
-  if (r.errors > 0) return { ok: false, reason: `取り込みでエラー ${r.errors}件`, result: r };
+  if (r.errors > 0) return { ok: false, reason: `取り込みでエラー ${r.errors}件${r.message ? ': ' + r.message : ''}`, result: r };
   if (r.rows < 1) return { ok: false, reason: '読み込めた行が0件でした', result: r };
   return { ok: true, reason: '', result: r };
 }
@@ -224,7 +234,9 @@ function appendLog(file, rec) {
 function viewRecord(o) {
   const s = (v, max = 200) => String(v === undefined || v === null ? '' : v).slice(0, max);
   const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const kind = Object.prototype.hasOwnProperty.call(KIND_LABELS, o.kind) ? o.kind : kindOfName(String(o.file || '').split('/')[0]) || 'gbp'; // 種類のない古い記録は GBP
   return {
+    kind, kindLabel: KIND_LABELS[kind], updated: n(o.updated),
     at: s(o.startedAt, 40), pc: s(o.pc, 40), file: s(o.file), prefecture: prefectureFromName(String(o.file || '').split('/').pop()),
     rows: n(o.rows), cid: n(o.cid), inserted: n(o.inserted), errors: n(o.errors), ok: o.ok === true, dryRun: o.dryRun === true, reason: s(o.reason),
     seconds: n(o.seconds),
@@ -284,15 +296,17 @@ async function run(opts, deps) {
       const src = path.join(inbox, e.pc, e.name);
       const startedAt = now();
       log(`[${i + 1}/${plan.length}] ${e.pc}/${e.name} (${Math.round(e.size / 1024)}KB) を取り込みます…`);
+      const kind = kindOfName(e.name);
       const out = await importOne(src, e, o, deps, log);
       const endedAt = now();
       const seconds = Math.round((endedAt.getTime() - startedAt.getTime()) / 1000);
       for (const item of out.items) {
         try {
           appendLog(o.logFile, {
-            startedAt: startedAt.toISOString(), endedAt: endedAt.toISOString(), seconds, pc: e.pc, file: item.label, ok: item.ok, exitCode: item.code,
+            startedAt: startedAt.toISOString(), endedAt: endedAt.toISOString(), seconds, pc: e.pc, kind, file: item.label, ok: item.ok, exitCode: item.code,
             rows: item.result ? item.result.rows : 0, cid: item.result ? item.result.cid : 0, phone: item.result ? item.result.phone : 0,
-            inserted: item.result ? item.result.inserted : 0, errors: item.result ? item.result.errors : 0, held: item.result ? item.result.held : 0,
+            inserted: item.result ? item.result.inserted : 0, updated: item.result ? item.result.updated : 0,
+            skipped: item.result ? item.result.skipped : 0, errors: item.result ? item.result.errors : 0, held: item.result ? item.result.held : 0,
             reason: item.reason, errorTail: item.ok ? [] : item.tail,
           });
         } catch (err) { log('警告: 記録を書けませんでした: ' + err.message); }
@@ -357,11 +371,14 @@ async function importOne(src, e, o, deps, log) {
       fs.mkdirSync(root);
       const link = path.join(root, c.name);
       try { fs.symlinkSync(c.file, link); } catch { fs.copyFileSync(c.file, link); }
-      const r = await deps.runImport({ root, pattern: c.name });
+      const kind = kindOfName(c.name) || 'gbp';
+      const r = await deps.runImport({ root, pattern: c.name, kind });
       const j = judgeResult(r);
       items.push({ label: c.label, ok: j.ok, code: r.code, result: j.result, reason: j.reason, tail: (r.lines || []).slice(-8).map((x) => String(x).slice(0, 300)) });
       if (!j.ok) return { ok: false, reason: j.reason, items };
-      log(`  ${c.label}: 読込${j.result.rows} CIDで一致${j.result.cid} 新規${j.result.inserted} エラー${j.result.errors}`);
+      log(kind === 'gbp'
+        ? `  ${c.label}: 読込${j.result.rows} CIDで一致${j.result.cid} 新規${j.result.inserted} エラー${j.result.errors}`
+        : `  ${c.label}: ${KIND_LABELS[kind]} 読込${j.result.rows} 新規${j.result.inserted} 更新${j.result.updated} スキップ${j.result.skipped}`);
     }
     return { ok: true, reason: '', items };
   } finally {
@@ -380,7 +397,7 @@ function cleanDone(inbox, now, keepDays, log) {
 }
 
 module.exports = {
-  DEFAULT_INBOX, DEFAULT_LOG, MIN_AGE_MS, DEFAULTS, ROMAJI, prefectureFromName, isTargetName, isPcName, selectCandidates, pickBatch,
+  DEFAULT_INBOX, DEFAULT_LOG, MIN_AGE_MS, DEFAULTS, ROMAJI, prefectureFromName, kindOfName, KIND_LABELS, isTargetName, isPcName, selectCandidates, pickBatch,
   parseMemAvailableMb, memoryOk, parseResultLine, judgeResult, movedName, doneDirName, splitErrorName, expiredDoneDirs, freeName,
   scanInbox, listErrorFiles, requeueError, readLogTail, appendLog, viewRecord, run, importOne, cleanDone,
 };

@@ -741,6 +741,19 @@ node cli/gbp-debug.js --jsonl exports/phone_list_xxxx.csv.jsonl --limit 5
 
 ## gmp の CSV の自動取り込み(`cli/inbox-import.js` / 各PCから送る)
 
+### 食べログ・HPB の TSV(第1段階: 掲載の表へ取り込むだけ。名寄せはまだ)
+
+- ファイル名で取り込み方を決めます: `gmp_*.csv|zip` → `cli/warehouse-import.js`(今までどおり)、`tabelog_*.tsv` → `cli/source-import.js --source tabelog`、`hpb_*.tsv` → `--source hpb`。受け取りフォルダは `<PC名>/` でも `tabelog/`・`hpb/` でもかまいません。
+- 取り込み先は `stoc_master.tabelog_listings` / `hpb_listings`(記録は `source_import_runs`)。**`shops` には書き込みません**。
+- 手で実行: `node cli/source-import.js --source hpb --file <パス> [--dry-run]`。文字コードは UTF-8(BOMあり/なし)・Shift_JIS を自動判定。列は見出しの名前で読みます。
+- 失敗にする条件: 必須の列(店舗コード・店名/店舗名・電話・住所・緯度・経度)がない、読めない、DBのエラー、半分を超える行が読めない。
+- 本番で必要な作業(順に。反映スクリプトでファイルを置いたあと、root で):
+
+```bash
+cd /var/www/webdock && mysql --default-character-set=utf8mb4 < sql/warehouse_migrate_016.sql && sh ops/setup-gmp-inbox-user.sh
+```
+
+
 各PC(自宅ノートPC=`note`・会社PC=`stoc`・TOC回線のPC=`toc`)で動かした gmp.exe の `gmp_<県>_<日時>.csv` を、PC から VPS の受け取りフォルダへ自動で送り、VPS が15分ごとに倉庫へ取り込みます。手でアップロードする必要はありません(管理画面の手動アップロードも今までどおり使えます)。
 
 ```

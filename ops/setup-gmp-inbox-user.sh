@@ -8,7 +8,7 @@
 #   鍵が漏れても、できるのは /var/data/gmp-in(PCからは / に見える)の中の inbox/<PC名>/ にファイルを置くことだけです。VPS の他のファイルは見えません。
 #   構成:  /var/data/gmp-in            root 所有 755(sshd の ChrootDirectory の条件)
 #          /var/data/gmp-in/inbox      root 所有 755(gmpup は書けない)
-#          /var/data/gmp-in/inbox/{note,stoc,toc}   gmpup が書ける(取り込みの自動実行=root が読んで、取り込み後に移す)
+#          /var/data/gmp-in/inbox/{note,stoc,toc,tabelog,hpb}   gmpup が書ける(取り込みの自動実行=root が読んで、取り込み後に移す)
 #          /var/data/gmp-in/inbox/_done, _error     root だけ(700)。gmpup からは中身が見えない
 #   sshd の設定: /etc/ssh/sshd_config.d/gmpup.conf を書き、`sshd -t` で確かめてから reload します。失敗したら書いたファイルを元に戻して止まります。
 #   sshd_config 本体は書き換えません(Include /etc/ssh/sshd_config.d/*.conf がなければ、案内を出して止まります)。
@@ -21,7 +21,7 @@ set -eu
 USER_NAME="${GMP_USER:-gmpup}"
 CHROOT="${GMP_CHROOT:-/var/data/gmp-in}"
 INBOX="$CHROOT/inbox"
-PCS="note stoc toc"
+PCS="note stoc toc tabelog hpb"   # tabelog / hpb は取り込み元ごとに分けて置きたいとき用
 CONF_DIR="${SSHD_CONF_DIR:-/etc/ssh/sshd_config.d}"
 SSHD_MAIN="${SSHD_CONFIG:-/etc/ssh/sshd_config}"
 CONF="$CONF_DIR/gmpup.conf"

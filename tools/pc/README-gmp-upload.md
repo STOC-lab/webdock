@@ -1,4 +1,4 @@
-# gmp の CSV を、VPS へ自動で送る(PC側)
+# gmp の CSV・食べログ / HPB の TSV を、VPS へ自動で送る(PC側)
 
 gmp.exe が作った `gmp_<県>_<日時>.csv` を、30分ごとに自動で VPS の受け取りフォルダへ送ります。VPS 側が15分ごとに、1ファイルずつ倉庫へ取り込みます(取り込み結果は管理画面「取り込み」の下の「自動取り込みの記録」に出ます)。
 
@@ -7,7 +7,9 @@ gmp.exe が作った `gmp_<県>_<日時>.csv` を、30分ごとに自動で VPS 
 - 送ったファイルは `_送信済み.txt` に記録して、二度送りません。失敗したら次回(30分後)にやり直します。
 - 日本語のファイル名は、送るときだけ英数字にします(`gmp_大阪府_20261217-135015.csv` → `gmp_osaka_20261217-135015.csv`)。県名は CSV の住所から取り込まれるので、取り込みには影響しません。管理画面には県名で出ます。
 
-PC の名前は `note`(自宅ノートPC)・`stoc`(会社PC)・`toc`(TOC回線のPC)のどれかを使います。VPS に受け取りフォルダがあるのはこの3つです。
+食べログの `tabelog_*.tsv`・ホットペッパービューティーの `hpb_*.tsv` も、同じしくみで送れます(手順5の「複数のフォルダを送るとき」)。VPS では掲載の表に取り込みます(倉庫の店との名寄せは、まだしていません)。
+
+PC の名前は `note`(自宅ノートPC)・`stoc`(会社PC)・`toc`(TOC回線のPC)のどれかを使います。VPS の受け取りフォルダは、この3つと、取り込み元で分けたいとき用の `tabelog`・`hpb` です(どのフォルダに置いても、取り込み方はファイル名の先頭 `gmp_` / `tabelog_` / `hpb_` で決まります)。食べログ・HPB を初めて使うときは、手順0をもう一度実行してフォルダを作ってください。
 
 ## 0. 先に(1回だけ・VPS側)
 
@@ -46,7 +48,7 @@ type "$env:USERPROFILE\.ssh\gmpup.pub" | ssh root@162.43.32.37 "sh /var/www/webd
 
 次に、**送れることを確かめます**。2つとも貼って Enter します。
 
-(1) SFTP で入れること(`sftp>` と出たら、`ls /inbox` と打って Enter → `note` `stoc` `toc` が見えれば成功。`exit` で出ます):
+(1) SFTP で入れること(`sftp>` と出たら、`ls /inbox` と打って Enter → `note` `stoc` `toc` `tabelog` `hpb` が見えれば成功。`exit` で出ます):
 
 ```powershell
 sftp -i "$env:USERPROFILE\.ssh\gmpup" -o BatchMode=yes -o StrictHostKeyChecking=accept-new gmpup@162.43.32.37
@@ -72,6 +74,8 @@ Get-ChildItem C:\gmp-upload
 
 > もし `.ps1.txt` のほうを手で持ってきた(メール・USBなど)ときは、`C:\gmp-upload\` に置いて、名前の最後の `.txt` を消して `gmp-upload.ps1` にしてください。
 
+> **すでに使っているPCのスクリプトを新しくするとき**は、この手順4で上書きすると設定が元に戻ります。先に `$SrcDir` と `$PcName` を控えてから上書きし、手順5をもう一度してください。
+
 ## 5. 設定を書き換える(PCごとに1回)
 
 次のブロックで、メモ帳でスクリプトを開きます。
@@ -92,10 +96,30 @@ notepad C:\gmp-upload\gmp-upload.ps1
 書き換えたか確かめます。
 
 ```powershell
-Select-String -Path C:\gmp-upload\gmp-upload.ps1 -Pattern '^\$(SrcDir|PcName|KeyFile|VpsHost|MinAgeMinutes) '
+Select-String -Path C:\gmp-upload\gmp-upload.ps1 -Pattern '^\$(SrcDir|PcName|KeyFile|VpsHost|MinAgeMinutes|Sources) |^\s*@\{ Dir'
 ```
 
+### 複数のフォルダを送るとき(食べログ・HPB も送る)
+
+同じ枠の中の `$Sources = @()` の行を、次の形に書き換えます(送らないものの行は消します。フォルダの場所は、そのPCで実際にファイルができる場所にします)。
+
+```powershell
+$Sources = @(
+  @{ Dir = 'H:\自動化実行プログラム\GMAP';             Pattern = 'gmp_*.csv';     Remote = '/inbox/stoc' }
+  @{ Dir = 'H:\自動化実行プログラム\自社HPB\bty_csv'; Pattern = 'hpb_*.tsv';     Remote = '/inbox/hpb' }
+  @{ Dir = 'C:\tabelog\out';                          Pattern = 'tabelog_*.tsv'; Remote = '/inbox/tabelog' }
+)
+```
+
+- `$Sources` を書くと、上の `$SrcDir` は使いません。**gmp の CSV も、この中に書いてください**(書かないと送られなくなります)。
+- `$Sources = @()` のままなら、今までどおり `$SrcDir` の `gmp_*.csv` だけを `$PcName` のフォルダへ送ります。
+- `_送信済み.txt` と `_送信ログ.txt` は、`Dir` のフォルダごとにできます。
+- `Pattern` は `gmp_*.csv`・`tabelog_*.tsv`・`hpb_*.tsv` のどれかです(ファイル名がこの形でないものは送りません)。
+- 日本語のファイル名は `tabelog_<県のローマ字>_<日時>.tsv` のように直して送ります。
+
 ### すでに手で取り込み済みのファイルがあるとき(最初の1回だけ)
+
+(食べログ・HPB のフォルダで使うときは、下の `$src` をそのフォルダに、`'gmp_*.csv'` を `'tabelog_*.tsv'` か `'hpb_*.tsv'` に変えます。)
 
 そのまま動かすと、`$SrcDir` にある**今までの gmp_*.csv を全部**送ってしまいます(すでに手で取り込んだ分も、全国分だと大きいです)。今あるファイルは送らない(「送信済み」にする)ときは、次のブロックを貼ります(`$src` は上の `$SrcDir` と同じにします)。
 
@@ -114,7 +138,7 @@ Get-ChildItem -LiteralPath $src -Filter 'gmp_*.csv' -File | ForEach-Object { $_.
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\gmp-upload\gmp-upload.ps1
 ```
 
-`送信OK: … → note/gmp_osaka_….csv` のように出れば成功です。ファイルが大きいと数分かかります。失敗したときの理由は `$SrcDir\_送信ログ.txt` にも残ります。
+`送信OK: … → /inbox/note/gmp_osaka_….csv` のように出れば成功です。ファイルが大きいと数分かかります。失敗したときの理由は `$SrcDir\_送信ログ.txt` にも残ります。
 
 VPS 側で届いたかは、管理画面(`/admin/warehouse/import`)の「取り込み待ち」に出ます。15分以内に自動で取り込まれ、「最近の取り込み」に移ります。
 
