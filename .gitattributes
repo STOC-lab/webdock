@@ -1,2 +1,5 @@
 # 比較用ファイル(ゴールデンテストの期待値)は改行を変換せず、1バイトも変えずに扱う
 /test/fixtures/** -text
+
+# PC側スクリプト(PowerShell)は BOM付きUTF-8・CRLF のまま扱う(変換するとWindowsで日本語が文字化けする)
+/tools/pc/** -text
