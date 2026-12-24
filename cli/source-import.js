@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 食べログ・HPB の TSV を、掲載の表へ取り込む(sql/warehouse_migrate_016.sql を先に適用)。
+ * 食べログ・HPB の CSV / TSV を、掲載の表へ取り込む(sql/warehouse_migrate_016.sql を先に適用)。
  *   node cli/source-import.js --source tabelog|hpb --file <path> [--dry-run] [--batch 1000]
  *   --dry-run: 読み取りだけの接続で、書き込まずに件数を出す。
  *   最後に「取り込み結果JSON: {...}」の1行を出す(cli/inbox-import.js が読む)。倉庫の店の表(shops)には触らない。
@@ -38,7 +38,7 @@ async function main() {
   let r;
   try { r = await SL.importFile({ ...o, file, pool }); } finally { await pool.end(); }
   if (r.errors) console.error('  エラー: ' + r.message);
-  console.error(`読込${r.rows} 新規${r.inserted} 更新${r.updated} スキップ${r.skipped}`);
+  console.error(`読込${r.rows} 新規${r.inserted} 更新${r.updated} 重複${r.duplicates} スキップ${r.skipped}`);
   console.error('取り込み結果JSON: ' + JSON.stringify({ dryRun: o.dryRun, source: o.source, ...r }));
 }
 

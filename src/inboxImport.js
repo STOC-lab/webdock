@@ -2,8 +2,8 @@
 
 /**
  * 自動取り込み(cli/inbox-import.js)の中身。
- *   PC(自宅・会社・TOC回線)から送られてきた gmp_*.csv・tabelog_*.tsv・hpb_*.tsv を、1ファイルずつ・メモリに余裕があるときだけ取り込む。
- *   取り込み方はファイル名で決める(gmp_ → cli/warehouse-import.js、tabelog_ / hpb_ → cli/source-import.js)。
+ *   PC(自宅・会社・TOC回線)から送られてきた gmp_*.csv と、食べログ・HPB の CSV / TSV を、1ファイルずつ・メモリに余裕があるときだけ取り込む。
+ *   取り込み方はファイル名で決める(gmp_ → cli/warehouse-import.js、tabelog_ / tb_csv_ / hpb_ / 美容サロン一覧_ → cli/source-import.js)。
  *   受け取りフォルダ: <inbox>/<PC名>/(tabelog・hpb という名前のフォルダでもよい)。取り込めたら <inbox>/_done/<YYYYMMDD>/<PC名>__<名前>、失敗したら <inbox>/_error/<PC名>__<名前> へ移す。
  *
  *   この中は「選び方・名前・判定」の純粋な関数と、道具(子プロセス・メモリ・時計・ロック)を差し込める run() だけ。
@@ -20,12 +20,12 @@ const MIN_AGE_MS = 2 * 60 * 1000; // 最終更新から2分以内のファイル
 const DEFAULTS = { minFreeMb: 1500, maxFiles: 5, keepDays: 30 };
 const PC_NAME = /^[a-z0-9][a-z0-9_-]{0,30}$/; // PC名のフォルダ(note / stoc / toc など)
 const SPECIAL_DIRS = new Set(['_done', '_error', '_work']);
-// 受け取る名前: gmp_ の .csv / .zip、tabelog_ / hpb_ の .tsv。ドット始まり(.tmp_ で送信中)・区切り文字・ワイルドカード・制御文字・".." は不可
+// 受け取る名前: gmp_ の .csv / .zip、食べログ(tabelog_ と収集ツールの tb_csv_)・HPB(hpb_ と収集ツールの 美容サロン一覧_)の .csv / .tsv。ドット始まり(.tmp_ で送信中)・区切り文字・ワイルドカード・制御文字・".." は不可
 const BODY = '[^\\/\\\\*?\\u0000-\\u001f\\u007f]+';
 const TARGETS = [
   ['gbp', new RegExp(`^gmp_${BODY}\\.(csv|zip)$`, 'i')],
-  ['tabelog', new RegExp(`^tabelog_${BODY}\\.tsv$`, 'i')],
-  ['hpb', new RegExp(`^hpb_${BODY}\\.tsv$`, 'i')],
+  ['tabelog', new RegExp(`^(tabelog|tb_csv)_${BODY}\\.(csv|tsv)$`, 'i')],
+  ['hpb', new RegExp(`^(hpb|美容サロン一覧)_${BODY}\\.(csv|tsv)$`, 'i')],
 ];
 const KIND_LABELS = { gbp: 'GBP', tabelog: '食べログ', hpb: 'HPB' };
 const MAX_NAME = 150;
@@ -95,7 +95,7 @@ function parseResultLine(lines) {
     try {
       const o = JSON.parse(m[1]);
       const n = (k) => (Number.isFinite(Number(o[k])) ? Number(o[k]) : 0);
-      return { files: n('files'), rows: n('rows'), cid: n('cid'), phone: n('phone'), exact: n('exact'), held: n('held'), inserted: n('inserted'), updated: n('updated'), skipped: n('skipped'), errors: n('errors'), dryRun: !!o.dryRun, message: String(o.message || '').slice(0, 200) };
+      return { files: n('files'), rows: n('rows'), cid: n('cid'), phone: n('phone'), exact: n('exact'), held: n('held'), inserted: n('inserted'), updated: n('updated'), duplicates: n('duplicates'), skipped: n('skipped'), errors: n('errors'), dryRun: !!o.dryRun, message: String(o.message || '').slice(0, 200) };
     } catch { return null; }
   }
   return null;
@@ -236,7 +236,7 @@ function viewRecord(o) {
   const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const kind = Object.prototype.hasOwnProperty.call(KIND_LABELS, o.kind) ? o.kind : kindOfName(String(o.file || '').split('/')[0]) || 'gbp'; // 種類のない古い記録は GBP
   return {
-    kind, kindLabel: KIND_LABELS[kind], updated: n(o.updated),
+    kind, kindLabel: KIND_LABELS[kind], updated: n(o.updated), duplicates: n(o.duplicates), skipped: n(o.skipped),
     at: s(o.startedAt, 40), pc: s(o.pc, 40), file: s(o.file), prefecture: prefectureFromName(String(o.file || '').split('/').pop()),
     rows: n(o.rows), cid: n(o.cid), inserted: n(o.inserted), errors: n(o.errors), ok: o.ok === true, dryRun: o.dryRun === true, reason: s(o.reason),
     seconds: n(o.seconds),
@@ -306,7 +306,7 @@ async function run(opts, deps) {
             startedAt: startedAt.toISOString(), endedAt: endedAt.toISOString(), seconds, pc: e.pc, kind, file: item.label, ok: item.ok, exitCode: item.code,
             rows: item.result ? item.result.rows : 0, cid: item.result ? item.result.cid : 0, phone: item.result ? item.result.phone : 0,
             inserted: item.result ? item.result.inserted : 0, updated: item.result ? item.result.updated : 0,
-            skipped: item.result ? item.result.skipped : 0, errors: item.result ? item.result.errors : 0, held: item.result ? item.result.held : 0,
+            skipped: item.result ? item.result.skipped : 0, duplicates: item.result ? item.result.duplicates : 0, errors: item.result ? item.result.errors : 0, held: item.result ? item.result.held : 0,
             reason: item.reason, errorTail: item.ok ? [] : item.tail,
           });
         } catch (err) { log('警告: 記録を書けませんでした: ' + err.message); }
@@ -378,7 +378,7 @@ async function importOne(src, e, o, deps, log) {
       if (!j.ok) return { ok: false, reason: j.reason, items };
       log(kind === 'gbp'
         ? `  ${c.label}: 読込${j.result.rows} CIDで一致${j.result.cid} 新規${j.result.inserted} エラー${j.result.errors}`
-        : `  ${c.label}: ${KIND_LABELS[kind]} 読込${j.result.rows} 新規${j.result.inserted} 更新${j.result.updated} スキップ${j.result.skipped}`);
+        : `  ${c.label}: ${KIND_LABELS[kind]} 読込${j.result.rows} 新規${j.result.inserted} 更新${j.result.updated} 重複${j.result.duplicates} スキップ${j.result.skipped}`);
     }
     return { ok: true, reason: '', items };
   } finally {

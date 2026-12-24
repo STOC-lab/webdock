@@ -8,7 +8,7 @@
 --   tel_digits / reserve_tel_digits = 電話番号の数字だけ。lat_cell / lng_cell = 緯度経度を100倍して切り捨てた升目(近くの店を引く索引用)。
 --   open_date_precision = 'day'(日まで) / 'month'(月までしか書かれていない。open_date は1日にしている)。
 --   extra = 上の列にない項目を { 見出し: 値 } で持つ(空の値は持たない)。
--- source_import_runs: ファイルごとの読込・新規・更新・スキップ・エラー。
+-- source_import_runs: ファイルごとの読込・新規・更新・重複(同じファイルに同じ店舗コード)・スキップ・エラー。
 
 CREATE TABLE IF NOT EXISTS stoc_master.tabelog_listings (
   shop_code VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS stoc_master.source_import_runs (
   rows_read BIGINT NOT NULL DEFAULT 0,
   inserted BIGINT NOT NULL DEFAULT 0,
   updated BIGINT NOT NULL DEFAULT 0,
+  duplicates BIGINT NOT NULL DEFAULT 0,
   skipped BIGINT NOT NULL DEFAULT 0,
   errors TEXT NULL,
   KEY idx_started (started_at)

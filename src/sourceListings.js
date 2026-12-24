@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 食べログ・ホットペッパービューティー(HPB)の TSV を、掲載の表(sql/warehouse_migrate_016.sql)へ取り込む部品。
+ * 食べログ・ホットペッパービューティー(HPB)の CSV / TSV を、掲載の表(sql/warehouse_migrate_016.sql)へ取り込む部品。
  *   cli/source-import.js と管理画面の集計から使う。倉庫の店の表(stoc_master.shops)には触らない(名寄せは次の段階)。
  *   ファイルは少しずつ読み(大きくてもメモリを食わない)、batch 行ずつまとめて upsert する。
  */
@@ -39,17 +39,20 @@ const SPECS = {
     derived: ['prefecture', 'tel_digits', 'has_homepage', 'extra'],
   },
 };
+// 収集ツールの実際の見出しが上の名前と違うもの(表記は NFKC 後)。括弧を一律に落とすと「予算(お店より)」などが重なり、
+// 測地系の違う緯度経度も黙って受け付けてしまうので、分かっている別名だけを書く
+const HEADER_ALIASES = { 店舗緯度: ['店舗緯度(世界測地系)'], 店舗経度: ['店舗経度(世界測地系)'] };
 const specOf = (source) => {
   if (!Object.prototype.hasOwnProperty.call(SPECS, source)) throw new Error('取り込み元は tabelog か hpb を指定してください: ' + source);
   return SPECS[source];
 };
 const columnsOf = (spec) => [...spec.cols.map((c) => c[0]), ...spec.derived];
 
-/* ---------- TSV を少しずつ読む ---------- */
+/* ---------- CSV / TSV を少しずつ読む ---------- */
 const MAX_FIELD = 1024 * 1024; // 1項目がこれを超えるのは、引用符の閉じ忘れとみなす
 
-/** タブ区切り(ダブルクォート・項目内の改行やタブに対応)。push(文字列) と end() が、できあがった行の配列を返す。空行は捨てる */
-function createTsvParser() {
+/** 区切り文字(タブかカンマ)の表を読む(ダブルクォート・項目内の改行や区切りに対応)。push(文字列) と end() が、できあがった行の配列を返す。空行は捨てる */
+function createRowParser(delim = '\t') {
   let row = [], field = '', inQ = false, quoteSeen = false, skipLf = false, sawAny = false;
   let out = [];
   const endRow = () => {
@@ -72,7 +75,7 @@ function createTsvParser() {
       }
     }
     if (c === '"' && field === '') { inQ = true; sawAny = true; return; }
-    if (c === '\t') { row.push(field); field = ''; sawAny = true; return; }
+    if (c === delim) { row.push(field); field = ''; sawAny = true; return; }
     if (c === '\r') { skipLf = true; endRow(); return; }
     if (c === '\n') { endRow(); return; }
     field += c; sawAny = true;
@@ -96,25 +99,30 @@ function detectEncoding(head) {
   try { new TextDecoder('utf-8', { fatal: true }).decode(head, { stream: true }); return 'utf-8'; } catch { return 'shift_jis'; }
 }
 
-/** ファイルの行(セル配列)を順に返す */
-async function* readTsvRows(file, { chunkSize = 1 << 20 } = {}) {
-  const parser = createTsvParser();
+/** ファイルの行(セル配列)を順に返す。区切りは、見出し行にタブとカンマのどちらが多いかで決める */
+async function* readRows(file, { chunkSize = 1 << 20 } = {}) {
+  let parser = null;
   let decoder = null;
   const decode = (buf, stream) => {
     try { return decoder.decode(buf, { stream }); } catch { throw new Error('文字コードを読めない箇所があります(UTF-8 か Shift_JIS にしてください)'); }
   };
   let head = Buffer.alloc(0);
-  const start = () => { const enc = detectEncoding(head); decoder = new TextDecoder(enc, { fatal: enc === 'utf-8' }); };
+  const start = () => {
+    const enc = detectEncoding(head);
+    decoder = new TextDecoder(enc, { fatal: enc === 'utf-8' });
+    const text = decode(head, true);
+    parser = createRowParser(wh.detectDelimiter(text.split(/\r|\n/, 1)[0]));
+    head = Buffer.alloc(0);
+    return parser.push(text);
+  };
   for await (const chunk of fs.createReadStream(file, { highWaterMark: chunkSize })) {
     if (!decoder) {
       head = Buffer.concat([head, chunk]);
       if (head.length < 64 * 1024) continue; // 判定に使う分がたまるまで
-      start();
-      yield* parser.push(decode(head, true));
-      head = Buffer.alloc(0);
+      yield* start();
     } else yield* parser.push(decode(chunk, true));
   }
-  if (!decoder) { start(); yield* parser.push(decode(head, true)); }
+  if (!decoder) yield* start();
   yield* parser.push(decode(Buffer.alloc(0), false));
   yield* parser.end();
 }
@@ -128,6 +136,11 @@ function mapHeader(cells, source) {
   const spec = specOf(source);
   const index = new Map();
   cells.forEach((h, i) => { const k = headerKey(h); if (k && !index.has(k)) index.set(k, i); });
+  for (const [title, aliases] of Object.entries(HEADER_ALIASES)) {
+    if (index.has(title)) continue;
+    const found = aliases.find((a) => index.has(a));
+    if (found) index.set(title, index.get(found));
+  }
   const missing = spec.required.filter((h) => !index.has(headerKey(h)));
   return { headers: cells.map((h) => String(h).replace(/^\ufeff/, '').trim()), index, missing };
 }
@@ -144,7 +157,7 @@ function telDigits(v) {
 
 const validDate = (y, m, d) => {
   const t = new Date(Date.UTC(y, m - 1, d));
-  return y >= 1900 && y <= 2100 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+  return y >= 1000 && y <= 2100 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
 };
 const p2 = (n) => String(n).padStart(2, '0');
 
@@ -168,9 +181,9 @@ function parseRating(v) {
   const x = Number(s);
   return x <= 5 ? Math.round(x * 100) / 100 : null;
 }
-/** 口コミ件数(「1,234件」→1234)。読めなければ null */
+/** 口コミ件数(「158人」「1,234件」→ 数字)。「-人」や空など、読めなければ null */
 function parseCount(v) {
-  const m = /^(\d{1,3}(?:,\d{3})+|\d+)\s*(?:件)?$/.exec(nfkc(v));
+  const m = /^(\d{1,3}(?:,\d{3})+|\d+)\s*(?:件|人)?$/.exec(nfkc(v));
   if (!m) return null;
   const x = Number(m[1].replace(/,/g, ''));
   return x <= 2147483647 ? x : null;
@@ -227,53 +240,63 @@ function toRecord(cells, header, source) {
 
 /* ---------- DB ---------- */
 /** first_seen_at は入れるときだけ。更新では last_seen_at・seen_count・各列を新しい内容にする */
-function upsertSql(source, n) {
+function upsertSql(source, n, { repeat = false } = {}) {
   const spec = specOf(source);
   const cols = columnsOf(spec);
   const ph = '(' + cols.map(() => '?').join(',') + ',?,NOW(),NOW(),1)';
   return `INSERT INTO ${spec.table} (${cols.join(',')},last_file,first_seen_at,last_seen_at,seen_count) VALUES ${Array(n).fill(ph).join(',')}
 ON DUPLICATE KEY UPDATE ${cols.filter((c) => c !== 'shop_code').map((c) => `${c} = VALUES(${c})`).join(', ')},
-  last_file = VALUES(last_file), last_seen_at = NOW(), seen_count = seen_count + 1`;
+  last_file = VALUES(last_file), last_seen_at = NOW()${repeat ? '' : ', seen_count = seen_count + 1'}`; // repeat: 同じファイルの中の2回目以降は回数を増やさない
 }
 
 async function writeBatch(pool, source, batch, fileName, stats, { dryRun, seen }) {
   const spec = specOf(source);
-  // 同じ店舗コードが1回のまとまりに2回あれば後の行を使う
-  const byCode = new Map(batch.map((r) => [r.shop_code, r]));
-  const recs = [...byCode.values()];
-  let existing = new Set();
-  try {
-    const [rows] = await pool.query(`SELECT shop_code FROM ${spec.table} WHERE shop_code IN (?)`, [[...byCode.keys()]]);
-    existing = new Set(rows.map((r) => String(r.shop_code)));
-  } catch (e) {
-    if (!(dryRun && e && e.code === 'ER_NO_SUCH_TABLE')) throw e; // 試し取り込みは、表を作る前でも件数を出せる
+  // 同じ店舗コードがファイルの中に2回以上あれば後の行で上書きし、2回目以降は「重複」に数える(新規・更新には数えない)
+  const byCode = new Map();
+  const repeated = new Set();
+  for (const r of batch) {
+    if (seen.has(r.shop_code)) { stats.duplicates++; if (!byCode.has(r.shop_code)) repeated.add(r.shop_code); }
+    seen.add(r.shop_code);
+    byCode.set(r.shop_code, r);
   }
-  const inserted = recs.filter((r) => !existing.has(r.shop_code) && !(seen && seen.has(r.shop_code))).length;
-  if (seen) for (const r of recs) seen.add(r.shop_code); // 試し取り込みは書かないので、覚えておく
+  const fresh = [...byCode.values()].filter((r) => !repeated.has(r.shop_code));
+  let existing = new Set();
+  if (fresh.length) {
+    try {
+      const [rows] = await pool.query(`SELECT shop_code FROM ${spec.table} WHERE shop_code IN (?)`, [fresh.map((r) => r.shop_code)]);
+      existing = new Set(rows.map((r) => String(r.shop_code)));
+    } catch (e) {
+      if (!(dryRun && e && e.code === 'ER_NO_SUCH_TABLE')) throw e; // 試し取り込みは、表を作る前でも件数を出せる
+    }
+  }
   if (!dryRun) {
     const cols = columnsOf(spec);
-    const params = [];
-    for (const r of recs) { for (const c of cols) params.push(r[c] === undefined ? null : r[c]); params.push(fileName); }
-    await pool.query(upsertSql(source, recs.length), params);
+    for (const [recs, repeat] of [[fresh, false], [[...repeated].map((c) => byCode.get(c)), true]]) {
+      if (!recs.length) continue;
+      const params = [];
+      for (const r of recs) { for (const c of cols) params.push(r[c] === undefined ? null : r[c]); params.push(fileName); }
+      await pool.query(upsertSql(source, recs.length, { repeat }), params);
+    }
   }
+  const inserted = fresh.filter((r) => !existing.has(r.shop_code)).length;
   stats.inserted += inserted;
-  stats.updated += batch.length - inserted;
+  stats.updated += fresh.length - inserted;
 }
 
 /**
- * 1ファイルを取り込む。戻り: { files, rows, inserted, updated, skipped, errors, message }
+ * 1ファイルを取り込む。戻り: { files, rows, inserted, updated, duplicates, skipped, errors, message }(rows = inserted + updated + duplicates + skipped)
  * 失敗(必須の列がない・読めない・DBのエラー・ほとんどの行が読めない)は errors=1 と message。
  */
 async function importFile({ source, file, pool, dryRun = false, batch = 1000 }) {
   specOf(source);
-  const stats = { files: 1, rows: 0, inserted: 0, updated: 0, skipped: 0, errors: 0, message: '' };
+  const stats = { files: 1, rows: 0, inserted: 0, updated: 0, duplicates: 0, skipped: 0, errors: 0, message: '' };
   const fileName = clip(path.basename(file), 255);
-  const seen = dryRun ? new Set() : null;
+  const seen = new Set(); // このファイルで出てきた店舗コード
   let runId = null;
   try {
     let header = null;
     let pending = [];
-    for await (const cells of readTsvRows(file)) {
+    for await (const cells of readRows(file)) {
       if (!header) {
         header = mapHeader(cells, source);
         if (header.missing.length) throw new Error('必須の列がありません: ' + header.missing.join('、'));
@@ -298,8 +321,8 @@ async function importFile({ source, file, pool, dryRun = false, batch = 1000 }) 
   }
   if (runId !== null) {
     try {
-      await pool.query('UPDATE stoc_master.source_import_runs SET finished_at = NOW(), rows_read = ?, inserted = ?, updated = ?, skipped = ?, errors = ? WHERE id = ?',
-        [stats.rows, stats.inserted, stats.updated, stats.skipped, stats.message || null, runId]);
+      await pool.query('UPDATE stoc_master.source_import_runs SET finished_at = NOW(), rows_read = ?, inserted = ?, updated = ?, duplicates = ?, skipped = ?, errors = ? WHERE id = ?',
+        [stats.rows, stats.inserted, stats.updated, stats.duplicates, stats.skipped, stats.message || null, runId]);
     } catch (e) { stats.errors = 1; stats.message = stats.message || '取り込みの記録を書けませんでした: ' + e.message; }
   }
   return stats;
@@ -323,6 +346,6 @@ async function listingStats(pool) {
 }
 
 module.exports = {
-  SPECS, columnsOf, createTsvParser, detectEncoding, readTsvRows, mapHeader, telDigits, parseOpenDate, parseRating, parseCount, parseDateTime,
+  SPECS, columnsOf, createRowParser, detectEncoding, readRows, mapHeader, telDigits, parseOpenDate, parseRating, parseCount, parseDateTime,
   hasHomepage, toRecord, upsertSql, importFile, listingStats,
 };

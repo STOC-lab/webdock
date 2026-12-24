@@ -1,4 +1,4 @@
-﻿# gmp-upload.ps1 ― gmp.exe が作った gmp_*.csv(と食べログ tabelog_*.tsv・HPB hpb_*.tsv)を、VPS の受け取りフォルダへ sftp で自動で送る(PowerShell 5.1 で動きます)
+﻿# gmp-upload.ps1 ― gmp.exe が作った gmp_*.csv(と食べログ tb_csv_*.csv・HPB 美容サロン一覧_*.csv)を、VPS の受け取りフォルダへ sftp で自動で送る(PowerShell 5.1 で動きます)
 #   元のファイルは動かしません(移動も削除もしません)。送った記録は各フォルダの _送信済み.txt、動きの記録は各フォルダの _送信ログ.txt。
 #   ※このファイルは「BOM付きUTF-8」で保存されています。メモ帳で開き直して保存するときも、文字コードは「UTF-8(BOM付き)」のままにしてください。
 #   使い方は README-gmp-upload.md を見てください。タスクスケジューラから30分ごとに動かします。
@@ -11,11 +11,11 @@ $VpsHost       = 'gmpup@162.43.32.37'                      # 送り先(ユーザ
 $MinAgeMinutes = 15                                        # 最終更新からこの分数がたったファイルだけ送る(書き込み中を避けるため)
 
 # 複数のフォルダを送るときだけ、下の $Sources に書きます。書いたときは、上の $SrcDir は使いません(@() のままなら、今までどおり $SrcDir の gmp_*.csv を送ります)
-#   Dir=送るファイルがあるフォルダ / Pattern=gmp_*.csv・tabelog_*.tsv・hpb_*.tsv / Remote=送り先(/inbox/note・stoc・toc・tabelog・hpb)
+#   Dir=送るファイルがあるフォルダ / Pattern=gmp_*.csv・tb_csv_*.csv・美容サロン一覧_*.csv(tabelog_*・hpb_* の .csv / .tsv も可) / Remote=送り先(/inbox/note・stoc・toc・tabelog・hpb)
 # $Sources = @(
 #   @{ Dir = 'H:\自動化実行プログラム\GMAP';             Pattern = 'gmp_*.csv';     Remote = '/inbox/stoc' }
-#   @{ Dir = 'H:\自動化実行プログラム\自社HPB\bty_csv'; Pattern = 'hpb_*.tsv';     Remote = '/inbox/hpb' }
-#   @{ Dir = 'C:\tabelog\out';                          Pattern = 'tabelog_*.tsv'; Remote = '/inbox/tabelog' }
+#   @{ Dir = 'H:\自動化実行プログラム\自社HPB\bty_csv'; Pattern = '美容サロン一覧_*.csv'; Remote = '/inbox/hpb' }
+#   @{ Dir = 'C:\tabelog\out';                          Pattern = 'tb_csv_*.csv';          Remote = '/inbox/tabelog' }
 # )
 $Sources = @()
 # =========================================
@@ -46,18 +46,50 @@ function Write-Log([string]$msg) {
 }
 
 # VPSが受け取る名前の形(先頭と拡張子の組)
-$Accepted = '^(gmp_.+\.csv|tabelog_.+\.tsv|hpb_.+\.tsv)$'
+$Accepted = '^(gmp_.+\.csv|(tabelog|tb_csv|hpb|美容サロン一覧)_.+\.(csv|tsv))$'
 
-# VPSへ送る名前: 英数字・_・-・. だけならそのまま。日本語などが入っていたら <gmp|tabelog|hpb>_<県のローマ字>_<日時>.<csv|tsv> にする
+# ファイルの中身の先頭(最大50行)の住所から県を読む(食べログ・HPB の収集ツールはファイル名に県が無いため)。読めなければ ''
+function Get-ContentPref($file) {
+    try {
+        $buf = New-Object byte[] 65536
+        $fs = [System.IO.File]::Open($file.FullName, 'Open', 'Read', 'ReadWrite')
+        try { $n = $fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+        $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $n)
+        $bom = $n -ge 3 -and $buf[0] -eq 0xEF -and $buf[1] -eq 0xBB -and $buf[2] -eq 0xBF
+        # BOM が無く UTF-8 で読めない文字が多いときは Shift_JIS(末尾で文字が切れる分の数個は許す)
+        if (-not $bom -and ($text.Split([char]0xFFFD).Length - 1) -gt 3) { $text = [System.Text.Encoding]::GetEncoding(932).GetString($buf, 0, $n) }
+        $count = @{}
+        foreach ($line in ($text -split "`n" | Select-Object -Skip 1 -First 50)) {
+            # 項目の先頭にある県名だけを数える(住所の欄)
+            $m = [regex]::Match($line, '(?:^|[,\t])"?(?:〒?[0-9-]{7,8}\s*)?(' + ($PrefJa -join '|') + ')')
+            if ($m.Success) { $count[$m.Groups[1].Value] = 1 + $count[$m.Groups[1].Value] }
+        }
+        if ($count.Count -eq 0) { return '' }
+        return ($count.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1).Key
+    } catch { return '' }
+}
+
+# VPSへ送る名前:
+#   食べログ・HPB の収集ツールの名前(tb_csv_… / 美容サロン一覧_…)は tabelog_<県>_<日時> / hpb_<県>_<日時> にする(県が読めなければ x)
+#   それ以外は、英数字・_・-・. だけならそのまま。日本語などが入っていたら <gmp|tabelog|hpb>_<県のローマ字>_<日時>.<csv|tsv> にする
 function Get-SafeName($file) {
     $name = $file.Name
-    if ($name -cmatch '^(gmp_[A-Za-z0-9_.-]+\.csv|(tabelog|hpb)_[A-Za-z0-9_.-]+\.tsv)$' -and -not $name.Contains('..')) { return $name }
+    if ($name -match '^(tb_csv|美容サロン一覧)_.*\.(csv|tsv)$') {
+        $kind = 'hpb'; if ($Matches[1] -eq 'tb_csv') { $kind = 'tabelog' }
+        $ext = '.' + $Matches[2].ToLowerInvariant()
+        $when = $file.LastWriteTime.ToString('yyyyMMdd_HHmmss', $Inv)
+        if ($name -match '([0-9]{8}_[0-9]{6})') { $when = $Matches[1] }
+        $i = [array]::IndexOf($PrefJa, (Get-ContentPref $file))
+        $p = 'x'; if ($i -ge 0) { $p = $PrefEn[$i] }
+        return $kind + '_' + $p + '_' + $when + $ext
+    }
+    if ($name -cmatch '^(gmp_[A-Za-z0-9_.-]+\.csv|(tabelog|hpb)_[A-Za-z0-9_.-]+\.(csv|tsv))$' -and -not $name.Contains('..')) { return $name }
     $stamp = $file.LastWriteTime.ToString('yyyyMMdd-HHmmss', $Inv)
     $kind = 'gmp'; $ext = '.csv'
-    if ($name -match '^(tabelog|hpb)_') { $kind = $Matches[1].ToLowerInvariant(); $ext = '.tsv' }
+    if ($name -match '^(tabelog|hpb)_.*\.(csv|tsv)$') { $kind = $Matches[1].ToLowerInvariant(); $ext = '.' + $Matches[2].ToLowerInvariant() }
     $pref = ''; $rest = ''
     if ($name -match '^(?:gmp|tabelog|hpb)_(.+?)_(.+)\.(?:csv|tsv)$') { $pref = $Matches[1]; $rest = $Matches[2] }
-    elseif ($name -match '^(?:tabelog|hpb)_(.+)\.tsv$') { $pref = $Matches[1] }
+    elseif ($name -match '^(?:tabelog|hpb)_(.+)\.(?:csv|tsv)$') { $pref = $Matches[1] }
     $i = [array]::IndexOf($PrefJa, $pref)
     if ($i -ge 0) {
         if ($rest -cmatch '^[A-Za-z0-9_-]+$') { return $kind + '_' + $PrefEn[$i] + '_' + $rest + $ext }

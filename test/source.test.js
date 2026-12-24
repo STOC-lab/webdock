@@ -35,7 +35,7 @@ function toSjis(str) {
   return Buffer.from(out);
 }
 const write = (name, body) => { const f = path.join(tmp, name); fs.writeFileSync(f, body); return f; };
-const readAll = async (f, opts) => { const out = []; for await (const r of SL.readTsvRows(f, opts)) out.push(r); return out; };
+const readAll = async (f, opts) => { const out = []; for await (const r of SL.readRows(f, opts)) out.push(r); return out; };
 
 /** 偽物のDB。known = すでにある店舗コード */
 function fakePool({ known = [], missingTable = false } = {}) {
@@ -66,7 +66,7 @@ function fakePool({ known = [], missingTable = false } = {}) {
   const big = tsv(HPB_HEAD, Array.from({ length: 400 }, (_, i) => ({ ...HPB1, 店舗コード: 'slnH' + i })));
   const bigRows = await readAll(write('hpb_big.tsv', toSjis(big)), { chunkSize: 1001 });
   eq([bigRows.length, bigRows[400][0], bigRows[400][3]], [401, 'slnH399', HPB1.紹介文], '読み取り: 分割して読んでも同じ(SJIS)');
-  const chunked = (s) => { const p = SL.createTsvParser(); const out = []; for (const c of s) out.push(...p.push(c)); out.push(...p.end()); return out; };
+  const chunked = (s) => { const p = SL.createRowParser(); const out = []; for (const c of s) out.push(...p.push(c)); out.push(...p.end()); return out; };
   eq(chunked('a\t"b""c"\r\n\r\n"d\ne"\tf'), [['a', 'b"c'], ['d\ne', 'f']], '読み取り: 1文字ずつ・空行は捨てる・最後の改行なし');
   eq(chunked('a\tb"c\t"x"y\n'), [['a', 'b"c', 'xy']], '読み取り: 途中の引用符はそのまま');
   let msg = ''; try { chunked('a\t"閉じない\nb\tc\n'); } catch (e) { msg = e.message; }
@@ -94,9 +94,10 @@ function fakePool({ known = [], missingTable = false } = {}) {
 
   // ---- 値の読み取り ----
   for (const [v, d, p] of [['2023年4月12日', '2023-04-12', 'day'], ['2023年4月', '2023-04-01', 'month'], ['2023年4月上旬', '2023-04-01', 'month'], ['2023年4月12日オープン', '2023-04-12', 'day'], ['2023/04/12', '2023-04-12', 'day'], ['2023-4-2', '2023-04-02', 'day'], ['2023.4.2', '2023-04-02', 'day'], ['2023/04', '2023-04-01', 'month'], ['２０２３年４月', '2023-04-01', 'month']]) eq(SL.parseOpenDate(v), { date: d, precision: p }, 'オープン日 ' + v);
-  for (const v of ['', '2023年', '2023年2月30日', '2023年13月', '令和5年4月', '不明', '2023/04-12', null]) eq(SL.parseOpenDate(v).date, null, 'オープン日は読めなければ null ' + v);
+  eq(SL.parseOpenDate('1879年2月1日'), { date: '1879-02-01', precision: 'day' }, 'オープン日: 1900年より前の老舗も読む');
+  for (const v of ['', '2023年', '1191年', '2023年2月30日', '2023年13月', '令和5年4月', '不明', '2023/04-12', null]) eq(SL.parseOpenDate(v).date, null, 'オープン日は読めなければ null ' + v);
   eq(['3.45', '-', '', '6', 'なし', '５'].map(SL.parseRating), [3.45, null, null, null, null, 5], '評価');
-  eq(['12', '1,234件', '0件', '-', '約10', ''].map(SL.parseCount), [12, 1234, 0, null, null, null], '口コミ件数');
+  eq(['12', '1,234件', '0件', '158人', '-人', '-', '約10', ''].map(SL.parseCount), [12, 1234, 0, 158, null, null, null, null], '口コミ件数');
   eq(['079-000-0000', '+81-79-000-0000', '(079)000-0000', '0120-000-000 / 079-111-1111', 'なし', '12345', ''].map(SL.telDigits), ['0790000000', '0790000000', '0790000000', '0120000000', null, null, null], '電話の数字化');
 
   // ---- upsert の SQL ----
@@ -117,9 +118,11 @@ function fakePool({ known = [], missingTable = false } = {}) {
   const many = Array.from({ length: 2500 }, (_, i) => ({ ...HPB1, 店舗コード: 'slnH' + i }));
   {
     const pool = fakePool({ known: ['slnH0', 'slnH1'] });
-    const r = await SL.importFile({ source: 'hpb', file: write('hpb_many.tsv', tsv(HPB_HEAD, [...many, HPB1, HPB1, { 店舗名: 'コードなし' }])), pool });
-    eq([r.files, r.rows, r.inserted, r.updated, r.skipped, r.errors], [1, 2503, 2499, 3, 1, 0], '件数(新規・更新・スキップ)');
-    eq(pool.upserts().length, 3, '1000行ずつまとめて upsert');
+    const r = await SL.importFile({ source: 'hpb', file: write('hpb_many.tsv', tsv(HPB_HEAD, [...many, HPB1, HPB1, { ...HPB1, 店舗コード: 'slnH5' }, { 店舗名: 'コードなし' }])), pool });
+    eq([r.files, r.rows, r.inserted, r.updated, r.duplicates, r.skipped, r.errors], [1, 2504, 2499, 2, 2, 1, 0], '件数(新規・更新・重複・スキップ)');
+    eq(pool.upserts().length, 4, '1000行ずつまとめて upsert(重複の分は別の文)');
+    const again = pool.upserts().filter((c) => !/seen_count = seen_count/.test(c.sql));
+    eq(again.length, 1, '前のまとまりに出た店舗コードは、seen_count を増やさず上書き');
     eq(pool.upserts()[0].params.length, 1000 * (SL.columnsOf(SL.SPECS.hpb).length + 1), 'パラメータの数');
     ok(pool.calls.some((c) => /UPDATE stoc_master.source_import_runs/.test(c.sql)), '記録を書く');
   }
@@ -144,7 +147,7 @@ function fakePool({ known = [], missingTable = false } = {}) {
   }
 
   // ---- 振り分け ----
-  eq(['gmp_a.csv', 'gmp_a.zip', 'tabelog_osaka_1.tsv', 'hpb_x.TSV', 'tabelog_a.csv', 'hpb_a.zip', 'gmp_a.tsv', '.tmp_hpb_a.tsv', 'other.tsv'].map(IM.kindOfName), ['gbp', 'gbp', 'tabelog', 'hpb', null, null, null, null, null], 'ファイル名 → 取り込み方');
+  eq(['gmp_a.csv', 'gmp_a.zip', 'tabelog_osaka_1.tsv', 'hpb_x.TSV', 'tabelog_a.csv', 'hpb_a.zip', 'gmp_a.tsv', '.tmp_hpb_a.tsv', 'other.tsv', 'tb_csv_20261126_164108.csv', '美容サロン一覧_20261126_180748.csv', 'tb_csv_1.tsv', '美容サロン一覧_1.zip', 'tb_1.csv'].map(IM.kindOfName), ['gbp', 'gbp', 'tabelog', 'hpb', 'tabelog', null, null, null, null, 'tabelog', 'hpb', 'tabelog', null, null], 'ファイル名 → 取り込み方');
   eq([IM.prefectureFromName('tabelog_osaka_1.tsv'), IM.prefectureFromName('hpb_兵庫県_1.tsv')], ['大阪府', '兵庫県'], '県名(tabelog / hpb)');
   eq(IM.splitErrorName('hpb__hpb_a.tsv'), { pc: 'hpb', name: 'hpb_a.tsv' }, '_error の名前(hpb)');
   const job = { root: '/r', pattern: 'hpb_a.tsv', kind: 'hpb' };
@@ -179,6 +182,30 @@ function fakePool({ known = [], missingTable = false } = {}) {
     eq(IM.viewRecord({ file: 'gmp_a.zip/gmp_b.csv' }).kind, 'gbp', '種類のない古い記録は GBP');
   }
 
+  // ---- 収集ツールの実物と同じ形(CSV・全項目クォート)。中身は架空 ----
+  {
+    const csv = (rows) => rows.map((r) => r.map((v) => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n') + '\r\n';
+    const head = TB_HEAD.map((h) => ({ 領収書: '領収書（適格簡易請求書）', 店舗緯度: '店舗緯度（世界測地系）', 店舗経度: '店舗経度（世界測地系）' }[h] || h));
+    eq(head.length, 44, '食べログの実物は44列');
+    const tbRow = (o) => head.map((h) => ({ 店舗コード: '90000001', 店名: '架空食堂, 本店', TEL: '不明の為情報お待ちしております', 予約専用TEL: '050-0000-0000', 住所: '兵庫県架空市1-1', 口コミ件数: '158人', 評価: '3.05', オープン日: '2024年5月1日', '店舗緯度（世界測地系）': '34.81234567890123', '店舗経度（世界測地系）': '134.6912345678901', '領収書（適格簡易請求書）': '可', 備考: '1行目\n2行目,カンマ', 取得日時: '2026/11/16 10:43:22', ...o })[h] || '');
+    const tbFile = write('tb_csv_20261116_104322.csv', toSjis(csv([head, tbRow({}), tbRow({ 店舗コード: '90000002', 口コミ件数: '-人', TEL: '079-000-0000' })])));
+    const rows = await readAll(tbFile);
+    eq([rows.length, rows[0].length, rows[1][1]], [3, 44, '架空食堂, 本店'], 'CSV(Shift_JIS): カンマを含む項目');
+    const th2 = SL.mapHeader(rows[0], 'tabelog');
+    eq(th2.missing, [], '食べログの実物の見出し(緯度経度の別名)');
+    const a = SL.toRecord(rows[1], th2, 'tabelog');
+    eq([a.tel, a.tel_digits, a.reserve_tel_digits, a.review_count, a.lat, a.lng, a.fetched_at, a.open_date], ['不明の為情報お待ちしております', null, '05000000000', 158, 34.81234567890123, 134.6912345678901, '2026-11-16 10:43:22', '2024-05-01'], '食べログの実物の形の値');
+    eq(JSON.parse(a.extra)['領収書（適格簡易請求書）'], '可', '列にしない見出しは extra');
+    eq(SL.toRecord(rows[2], th2, 'tabelog').review_count, null, '「-人」は null');
+    eq(SL.mapHeader(head.map((h) => h.replace('世界測地系', '日本測地系')), 'tabelog').missing, ['店舗緯度', '店舗経度'], '知らない測地系の列は受け付けない');
+    const hpbFile = write('美容サロン一覧_20261126_181009.csv', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(csv([HPB_HEAD, HPB_HEAD.map((h) => ({ 店舗コード: 'slnH900000001', 店舗名: '架空サロン', 住所: '兵庫県架空市2-2', 取得日時: '2026-11-26 18:10:09' })[h] || '')]))]));
+    const hr = await readAll(hpbFile);
+    const h1 = SL.toRecord(hr[1], SL.mapHeader(hr[0], 'hpb'), 'hpb');
+    eq([h1.name, h1.lat, h1.lng, h1.tel_digits, h1.review_count, h1.fetched_at], ['架空サロン', null, null, null, null, '2026-11-26 18:10:09'], 'HPB: 値が空(緯度経度など)でも取り込める');
+    const r = await SL.importFile({ source: 'hpb', file: hpbFile, pool: fakePool() });
+    eq([r.rows, r.inserted, r.skipped, r.errors], [1, 1, 0, 0], 'HPB の実物の形のファイル');
+  }
+
   // ---- PC側スクリプト(静的な確認) ----
   const ps = fs.readFileSync(path.join(__dirname, '..', 'tools', 'pc', 'gmp-upload.ps1'), 'utf8');
   const psCode = ps.split('\r\n').filter((l) => !/^\s*#/.test(l)).join('\n');
@@ -186,7 +213,8 @@ function fakePool({ known = [], missingTable = false } = {}) {
   ok(/if \(\$Sources\.Count -eq 0\) \{ \$Sources = @\(@\{ Dir = \$SrcDir; Pattern = 'gmp_\*\.csv'; Remote = \(\$RemoteBase \+ '\/' \+ \$PcName\) \}\) \}/.test(psCode), 'PC: 空なら今までの $SrcDir / $PcName');
   ok(/foreach \(\$src in \$Sources\)/.test(psCode) && /Join-Path \$src\.Dir '_送信済み\.txt'/.test(psCode) && /-Filter \$src\.Pattern/.test(psCode) && /\$src\.Remote \+ '\/' \+ \$safe/.test(psCode), 'PC: フォルダごとに送る・送信済みは Dir ごと');
   ok(!/exit 0 \}\s*\n\s*Write-Log \('送るファイル /.test(psCode), 'PC: 1つのフォルダに何もなくても次へ進む');
-  for (const x of ["Pattern = 'hpb_*.tsv'", "Remote = '/inbox/tabelog'"]) ok(ps.includes(x), 'PC: 設定例 ' + x);
+  ok(/function Get-ContentPref/.test(psCode) && /\$kind \+ '_' \+ \$p \+ '_' \+ \$when \+ \$ext/.test(psCode), 'PC: 収集ツールの名前は tabelog_ / hpb_ に直し、県は中身から読む');
+  for (const x of ["Pattern = 'tb_csv_*.csv'", "Pattern = '美容サロン一覧_*.csv'", "Remote = '/inbox/tabelog'"]) ok(ps.includes(x), 'PC: 設定例 ' + x);
   ok(/\$kind \+ '_' \+ \$PrefEn\[\$i\]/.test(psCode), 'PC: tabelog / hpb もローマ字の名前にする');
 
   fs.rmSync(tmp, { recursive: true, force: true });
