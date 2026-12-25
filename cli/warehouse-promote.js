@@ -100,19 +100,51 @@ function buildNoSalesExcludedCountQuery(o) {
   return { sql: count, params };
 }
 
-/** ルールJSONを読む。name===undefined なら既定(問い合わせ営業があれば使う)、null なら無効。 */
-function loadRules(name) {
-  const dir = path.join(__dirname, '..', 'rules');
-  if (name === null) return null;
+/** 追加の上書き(rules/<名前>.overrides.json)を読む。無い・壊れているときは例外(黙って進まない) */
+function readExtraOverrides(dir, name) {
+  if (typeof name !== 'string' || !name || /[\\/]/.test(name) || name.includes('..')) throw new Error('追加ルールの名前が正しくありません: ' + name);
+  const file = path.join(dir, name + '.overrides.json');
+  if (!fs.existsSync(file)) throw new Error('追加ルールのファイルが見つかりません: ' + file);
+  const broken = (why) => new Error(`追加ルールのファイルが壊れています: ${file} (${why})`);
+  let ov;
+  try { ov = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { throw broken(e.message); }
+  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (!isObj(ov)) throw broken('オブジェクトではありません');
+  const unknown = Object.keys(ov).filter((k) => !['_説明', 'remove', 'add', 'keep', 'excludeEmpty'].includes(k));
+  if (unknown.length) throw broken('知らない項目: ' + unknown.join(', '));
+  if (!['remove', 'add', 'keep', 'excludeEmpty'].some((k) => k in ov)) throw broken('remove / add / keep / excludeEmpty のどれもありません');
+  for (const k of ['remove', 'add', 'keep']) {
+    if (!(k in ov)) continue;
+    if (!isObj(ov[k])) throw broken(k + ' の形が違います');
+    for (const [col, list] of Object.entries(ov[k])) {
+      if (!['name', 'category', 'website', 'phone'].includes(col)) throw broken(`${k} の知らない列: ${col}`);
+      if (!Array.isArray(list) || list.some((x) => typeof x !== 'string' || !x)) throw broken(`${k}.${col} は文字列の一覧にしてください`);
+    }
+  }
+  if ('excludeEmpty' in ov && !isObj(ov.excludeEmpty)) throw broken('excludeEmpty の形が違います');
+  return ov;
+}
+
+/**
+ * ルールJSONを読む。name===undefined なら既定(問い合わせ営業があれば使う)、null なら無効。
+ * extraOverrides: 追加の上書きの名前。基本ルール＋基本の overrides のあとに同じ規則で重ねる(夜間フォーム探し専用。指定が無ければ従来どおり)。
+ */
+function loadRules(name, { extraOverrides, dir = path.join(__dirname, '..', 'rules') } = {}) {
+  const extra = extraOverrides === undefined || extraOverrides === null ? null : extraOverrides;
+  if (name === null) {
+    if (extra !== null) throw new Error('ルールなしのときは追加ルールを重ねられません');
+    return null;
+  }
   const n = name === undefined ? '問い合わせ営業' : name;
   const file = path.join(dir, n + '.json');
   if (!fs.existsSync(file)) {
-    if (name === undefined) return null;
+    if (name === undefined && extra === null) return null;
     throw new Error('ルールファイルが見つかりません: ' + file);
   }
   let json = JSON.parse(fs.readFileSync(file, 'utf8'));
   const ovFile = path.join(dir, n + '.overrides.json');
   if (fs.existsSync(ovFile)) json = applyOverrides(json, JSON.parse(fs.readFileSync(ovFile, 'utf8')));
+  if (extra !== null) json = applyOverrides(json, readExtraOverrides(dir, extra));
   json.name = n;
   return json;
 }

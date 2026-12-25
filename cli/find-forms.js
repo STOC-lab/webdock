@@ -23,6 +23,8 @@
  *                               同じホストへは他のプロセスと合わせて10秒以上あけ、7日以内に調べた結果は使い回す。一時的なエラーは2回まで再試行、
  *                               404はサイトのトップで再試行。--category / --with-size / --size-only / --no-sales-only が無いときは、
  *                               電話番号あり・業種ルール(rules/問い合わせ営業.json)を通る店を、口コミの多い順に調べる。
+ *   --finder-rules <名前>       夜間の対象を選ぶ業種ルールに、rules/<名前>.overrides.json を追加で重ねる(フォーム探し専用のゆるいルール。
+ *                               例: 夜間フォーム探し)。送信リスト・営業管理への取り込みのルールは変わらない
  *   --order id|reviews          夜間の取り出し順。既定 id(ID の大きい順=新しく取り込んだ店から。主キーで読むので軽い)。reviews は口コミ数の多い順(重い。従来の動き)
  *   --ignore-window             (試験用)時間帯と開始日時の制限を外す
  *   --permanent-retry-days 90   403・ドメインなし等の再試行の間隔(倉庫モード。既定90)
@@ -43,7 +45,7 @@ const LOOP_SLEEP_MS = 30 * 60 * 1000;
 
 /* ---------- 引数 ---------- */
 function parseArgs(argv) {
-  const o = { dryRun: false, limit: 100, out: 'data/forms-result.csv', loop: false, concurrency: 5, prefecture: null, recheckDays: 90, errorRetryDays: 7, limitGiven: false, source: 'stores', retryNeedsBrowser: false, category: [], withSize: false, sizeOnly: false, noSalesOnly: false, maxEmployees: 30, night: false, ignoreWindow: false, permanentRetryDays: 90, order: 'id' };
+  const o = { dryRun: false, limit: 100, out: 'data/forms-result.csv', loop: false, concurrency: 5, prefecture: null, recheckDays: 90, errorRetryDays: 7, limitGiven: false, source: 'stores', retryNeedsBrowser: false, category: [], withSize: false, sizeOnly: false, noSalesOnly: false, maxEmployees: 30, night: false, ignoreWindow: false, permanentRetryDays: 90, order: 'id', finderRules: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => argv[++i];
@@ -66,6 +68,10 @@ function parseArgs(argv) {
     else if (a === '--ignore-window') o.ignoreWindow = true;
     else if (a === '--permanent-retry-days') o.permanentRetryDays = Number(next());
     else if (a === '--order') o.order = next();
+    else if (a === '--finder-rules') {
+      o.finderRules = String(next() || '').trim();
+      if (!o.finderRules || o.finderRules.startsWith('--')) throw new Error('--finder-rules には追加ルールの名前を指定してください(例: --finder-rules 夜間フォーム探し)');
+    }
     else throw new Error('不明なオプション: ' + a);
   }
   if (o.source !== 'stores' && o.source !== 'warehouse') throw new Error('--source は stores か warehouse を指定してください');
@@ -82,6 +88,9 @@ function parseArgs(argv) {
   for (const k of ['limit', 'concurrency', 'recheckDays', 'errorRetryDays', 'maxEmployees', 'permanentRetryDays']) {
     if (!Number.isFinite(o[k]) || o[k] < 1) throw new Error(`--${k} の値が不正です`);
     o[k] = Math.floor(o[k]);
+  }
+  if (o.finderRules && !wantsPriority(o)) {
+    throw new Error('--finder-rules は --source warehouse --night のときだけ使えます(--category / --with-size / --size-only / --no-sales-only とは併用できません)');
   }
   return o;
 }
@@ -297,7 +306,7 @@ const PRIORITY_COLUMNS = 'id, form_status, name, category, category_main, postal
  * エラーの再試行: 一時的なもの等は errorRetryDays 日後、403・ドメインなし等(永続的)は permanentRetryDays(既定90)日後。
  * night: 統合済みの店を外す。priority: 電話番号ありだけにし、既定は ID の大きい順(id < cursor.id)。order: 'reviews' のときだけ口コミ数の多い順に (review_count, id) で位置(cursor)を進める。
  */
-function buildWarehouseTargetQuery({ recheckDays, errorRetryDays, permanentRetryDays = 90, prefecture, limit, retryNeedsBrowser, category, night: isNight = false, priority = false, cursor = null, order = 'id' }) {
+function buildWarehouseTargetQuery({ recheckDays, errorRetryDays, permanentRetryDays = 90, prefecture, limit, retryNeedsBrowser, category, night: isNight = false, priority = false, cursor = null, order = 'id', includeNoPhone = false }) {
   const params = [];
   const prefs = String(prefecture || '').split(',').map((x) => x.trim()).filter(Boolean);
   let sql = `
@@ -316,7 +325,8 @@ WHERE website_url IS NOT NULL AND website_url <> ''`;
   params.push(errorRetryDays, permanentRetryDays, recheckDays);
   if (isNight) sql += MERGED_CLAUSE;
   if (priority) {
-    sql += "\n  AND phone IS NOT NULL AND phone REGEXP '[0-9]'";
+    // includeNoPhone は件数を数える道具(cli/night-census.js)用。電話番号なしの店も読んで数える
+    if (!includeNoPhone) sql += "\n  AND phone IS NOT NULL AND phone REGEXP '[0-9]'";
     if (order === 'reviews') {
       if (cursor) { sql += '\n  AND (COALESCE(review_count, -1) < ? OR (COALESCE(review_count, -1) = ? AND id > ?))'; params.push(cursor.rc, cursor.rc, cursor.id); }
       sql += '\nORDER BY COALESCE(review_count, -1) DESC, id\nLIMIT ?';
@@ -573,15 +583,16 @@ async function processNoSales({ rows, check, writer, concurrency = 5, shouldStop
 /** 夜間モードの優先順位(電話番号あり → 業種ルール通過 → 口コミ数の多い順)を使うか。業種指定・規模・お断り判定の専用モードでは使わない */
 const wantsPriority = (o) => !!(o.night && o.source === 'warehouse' && !(o.category || []).length && !o.withSize && !o.sizeOnly && !o.noSalesOnly);
 
-let ruleCheckCache;
-function getRuleCheck() {
-  if (ruleCheckCache === undefined) {
+const ruleCheckCache = new Map(); // 追加ルールの名前(なしは '')ごと
+function getRuleCheck(finderRules = null) {
+  const key = finderRules || '';
+  if (!ruleCheckCache.has(key)) {
     const P = require('./warehouse-promote');
-    const rules = P.loadRules(undefined);
+    const rules = P.loadRules(undefined, { extraOverrides: finderRules });
     if (!rules) console.error('警告: 業種ルール(rules/問い合わせ営業.json)が見つかりません。ルールでの絞り込みなしで進めます。');
-    ruleCheckCache = { isNoPhone: P.isNoPhone, check: rules ? require('../src/rules').compileRules(rules) : null };
+    ruleCheckCache.set(key, { isNoPhone: P.isNoPhone, check: rules ? require('../src/rules').compileRules(rules) : null, name: rules ? rules.name : null });
   }
-  return ruleCheckCache;
+  return ruleCheckCache.get(key);
 }
 
 /**
@@ -590,7 +601,7 @@ function getRuleCheck() {
  * 1回の取り出しで実行したクエリ回数と各所要ミリ秒を、時刻つきの1行でログに出す(opts.log で差し替え可)。
  */
 async function fetchPrioritized(pool, opts, limit, state) {
-  const { isNoPhone, check } = getRuleCheck();
+  const { isNoPhone, check } = getRuleCheck(opts.finderRules);
   const byReviews = opts.order === 'reviews';
   const PAGE = Math.max(1000, limit * 2);
   const out = [];
@@ -786,6 +797,11 @@ async function main() {
     stopping = true;
     console.error('\n停止要求を受け付けました。処理中のサイトが終わり次第終了します(もう一度押すと強制終了)。');
   });
+  if (opts.finderRules) {
+    // 追加ルールが無い・壊れているときは、DBへつなぐ前・時間帯を待つ前にここで止まる
+    const { name } = getRuleCheck(opts.finderRules);
+    console.error(`業種ルール: ${name} ＋ ${opts.finderRules}(フォーム探し用)`);
+  }
   const wh = opts.source === 'warehouse';
   const pool = wh ? createWarehousePool() : createPool();
   const nightCtx = opts.night ? await makeNightContext(opts, pool) : null;
@@ -855,6 +871,6 @@ if (require.main === module) {
   main().catch((e) => { console.error('エラー: ' + e.message); process.exit(1); });
 }
 
-module.exports = { wantsPriority, fetchPrioritized, MERGED_CLAUSE, buildWarehouseTargetQuery, resultToShopUpdate, makeWarehouseWriter, createWarehousePool, makeDbWriter, fetchTargets, createPool, processStores, parseArgs, buildTargetQuery, csvField, csvLine, csvRow, CSV_COLUMNS, normalizeUrl,
+module.exports = { getRuleCheck, wantsPriority, fetchPrioritized, MERGED_CLAUSE, buildWarehouseTargetQuery, resultToShopUpdate, makeWarehouseWriter, createWarehousePool, makeDbWriter, fetchTargets, createPool, processStores, parseArgs, buildTargetQuery, csvField, csvLine, csvRow, CSV_COLUMNS, normalizeUrl,
   buildWarehouseSizeTargetQuery, sizeToShopUpdate, makeWarehouseSizeWriter, makeFinder, SIZE_CSV_COLUMNS, SIZE_ONLY_CSV_COLUMNS,
   buildWarehouseNoSalesTargetQuery, appendNoSalesNote, checkNoSalesRow, makeNoSalesWriter, processNoSales, noSalesCsvRow, NO_SALES_CSV_COLUMNS };

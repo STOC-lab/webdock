@@ -487,6 +487,31 @@ node cli/warehouse-import.js --link-only --carry-forms
    `stoc_store_id` で紐付いた `url_found` の店舗について、`contact_channel_candidates` に `source='finder'` で追加し、`store_contact_channels` の `inquiry_status` を `url_found` にします(`sent` `confirmed` `failed` は上書きしません。メール・Instagramも未設定のときだけ)。何度実行しても結果は同じです。権限が足りないときは必要な `GRANT` を表示します。通常の取り込み(`--root`)に `--carry-forms` を付けると、取り込みの最後に同じ処理をします。
 
 
+#### 夜間フォーム探しの対象を広げる(`--finder-rules`)
+
+夜間モード(`--night`)は、電話番号があり業種ルール(`rules/問い合わせ営業.json`)を通る店だけを調べます。フォームを探すだけなら送る業種より広く探せるように、`--finder-rules 夜間フォーム探し` を付けると、`rules/夜間フォーム探し.overrides.json` を追加で重ねます(介護・福祉、製造、小売などを対象に戻します。SNS・ポータルのURL、0078、大手チェーン・支店・営業所、公共施設・学校・病院などは外したままです)。
+
+- 効くのは夜間のフォーム探し(と下の件数を数える道具)だけです。送信リスト・営業管理への取り込み・取り出し画面の除外ルールは変わりません。「工場・建設用」は主業種のレ点で絞る(除外ルールなし)ので広げた業種も選べますが、「MEO用」と `wh:promote` の既定ルールでは今までどおり外れます。
+- ファイルが無い・壊れているときは、エラーで止まります。`--category` / `--with-size` / `--size-only` / `--no-sales-only` とは併用できません。
+- 管理画面の「業種ルールを通る残り」は、追加ルールなしの件数のままです。
+
+残りの件数を数える(読むだけ。数分かかることがあります)。`--finder-rules` を付けると、追加ルールなしの件数も並べて出ます。
+
+```
+cd /var/www/webdock && node cli/night-census.js --finder-rules 夜間フォーム探し
+```
+
+pm2 の起動の指定を変える(このブロックをまとめて貼り付けます):
+
+```
+cd /var/www/webdock && \
+pm2 delete form-finder-wh-night && \
+pm2 start cli/find-forms.js --name form-finder-wh-night -- --source warehouse --night --loop --concurrency 5 --finder-rules 夜間フォーム探し && \
+pm2 save
+```
+
+起動のログ(`pm2 logs form-finder-wh-night --lines 20 --nostream`)に「業種ルール: 問い合わせ営業 ＋ 夜間フォーム探し(フォーム探し用)」と出れば反映されています。元に戻すときは、同じブロックから `--finder-rules 夜間フォーム探し` を消して実行します。
+
 ### 会社の規模チェック(従業員数・資本金・上場)
 
 従業員が多い会社にはIT担当者がいて成約しにくいため、各社のホームページの「会社概要」ページから従業員数・資本金・上場の記載を読み取り、倉庫に記録して、取り込みCSVから大きい会社を外せます。ページを見る(GET)だけで、フォームの送信はしません。robots.txt を守り、フォーム探しで取得済みのページを使い回すので、1サイトの追加取得は最大2ページです。
