@@ -38,15 +38,40 @@ async function scanRules({ pool, buildQuery, check, isNoPhone, pageSize = PAGE, 
   return { passing, excluded, scanned: passing + excluded };
 }
 
-function createRulesCounter({ getPool, store = null, scan, now = () => Date.now(), intervalMs = HOUR_MS, retryMs = RETRY_MS, tickMs = TICK_MS, onError = () => {} }) {
-  let value = null, at = null, error = null, running = false, lastAttempt = 0, timer = null, starting = false;
+/**
+ * 夜間フォーム探し(fetchPrioritized)と同じ対象クエリ・同じ判定で数える。
+ * finderRules: 追加ルールの名前(環境変数 WAREHOUSE_FINDER_RULES。無ければ null=基本ルールだけ)。find-forms の --finder-rules と同じ値にする。
+ * ルールが読めないときは数えない(全件が「通る」と表示されて誤解を招くため)。そのエラーは画面にも出す(showOnScreen)。
+ */
+async function scanNightRules({ pool, finderRules = null, pageSize = PAGE, pageDelayMs }) {
+  const F = require('../cli/find-forms');
+  const P = require('../cli/warehouse-promote');
+  const base = F.parseArgs(['--source', 'warehouse', '--night']);
+  let rules;
+  try {
+    rules = P.loadRules(undefined, { extraOverrides: finderRules });
+    if (!rules) throw new Error('業種ルール(rules/問い合わせ営業.json)が見つかりません');
+  } catch (e) {
+    throw Object.assign(new Error('業種ルールを読めないため数えられません。' + e.message), { showOnScreen: true });
+  }
+  const res = await scanRules({
+    pool, pageSize, pageDelayMs, isNoPhone: P.isNoPhone,
+    check: require('./rules').compileRules(rules),
+    buildQuery: ({ cursor, limit }) => F.buildWarehouseTargetQuery({ ...base, night: true, priority: true, order: 'id', limit, cursor }),
+  });
+  return { ...res, finderRules: finderRules || '' };
+}
+
+/** accept: 保存済みの結果を使ってよいか(数えたルールが今と違う結果は使わず、数え直す) */
+function createRulesCounter({ getPool, store = null, scan, accept = () => true, now = () => Date.now(), intervalMs = HOUR_MS, retryMs = RETRY_MS, tickMs = TICK_MS, onError = () => {} }) {
+  let value = null, at = null, error = null, screenError = null, running = false, lastAttempt = 0, timer = null, starting = false;
 
   async function load() {
     if (!store) return;
     try {
       const saved = await store.readAll();
       const s = saved && saved[KEY];
-      if (s && !value && Number.isFinite(s.at) && s.at > 0 && validate(s.value)) { value = s.value; at = s.at; }
+      if (s && !value && Number.isFinite(s.at) && s.at > 0 && validate(s.value) && accept(s.value)) { value = s.value; at = s.at; }
     } catch (e) { onError(e); }
   }
 
@@ -59,10 +84,11 @@ function createRulesCounter({ getPool, store = null, scan, now = () => Date.now(
       try {
         const t0 = now();
         const v = { ...(await scan(getPool())), ms: now() - t0 };
-        value = v; at = now(); error = null;
+        value = v; at = now(); error = null; screenError = null;
         if (store) { try { await store.write(KEY, v, at); } catch (e) { onError(e); } }
       } catch (e) {
         error = String((e && e.message) || e);
+        screenError = e && e.showOnScreen ? error : null; // DBのエラーなどは画面に出さない
         lastAttempt = now(); // 再試行の10分は「失敗した時刻」から数える(時間のかかった集計が失敗しても、すぐ全件を数え直さない)
         onError(e);
       } finally { running = false; }
@@ -79,7 +105,7 @@ function createRulesCounter({ getPool, store = null, scan, now = () => Date.now(
   return {
     refresh,
     due,
-    get: () => ({ value, at, error, running, intervalMin: Math.round(intervalMs / 60000) }),
+    get: () => ({ value, at, error, screenError, running, intervalMin: Math.round(intervalMs / 60000) }),
     async start() {
       if (timer || starting) return; // 二重に呼ばれてもタイマーは1つだけ
       starting = true;
@@ -94,4 +120,4 @@ function createRulesCounter({ getPool, store = null, scan, now = () => Date.now(
   };
 }
 
-module.exports = { createRulesCounter, scanRules, validate, KEY, PAGE };
+module.exports = { createRulesCounter, scanRules, scanNightRules, validate, KEY, PAGE };

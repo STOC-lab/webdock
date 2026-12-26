@@ -493,7 +493,7 @@ node cli/warehouse-import.js --link-only --carry-forms
 
 - 効くのは夜間のフォーム探し(と下の件数を数える道具)だけです。送信リスト・営業管理への取り込み・取り出し画面の除外ルールは変わりません。「工場・建設用」は主業種のレ点で絞る(除外ルールなし)ので広げた業種も選べますが、「MEO用」と `wh:promote` の既定ルールでは今までどおり外れます。
 - ファイルが無い・壊れているときは、エラーで止まります。`--category` / `--with-size` / `--size-only` / `--no-sales-only` とは併用できません。
-- 管理画面の「業種ルールを通る残り」は、追加ルールなしの件数のままです。
+- 管理画面の「夜間フォーム探しで調べる残り」は、`.env` の `WAREHOUSE_FINDER_RULES` に指定した追加ルールで数えます(指定が無ければ基本ルールだけ)。pm2 の `--finder-rules` と同じ名前にしてください。ファイルが無い・壊れているときは、画面に集計エラーが出ます。
 
 残りの件数を数える(読むだけ。数分かかることがあります)。`--finder-rules` を付けると、追加ルールなしの件数も並べて出ます。
 
@@ -505,12 +505,14 @@ pm2 の起動の指定を変える(このブロックをまとめて貼り付け
 
 ```
 cd /var/www/webdock && \
+{ grep -q '^WAREHOUSE_FINDER_RULES=' .env || echo 'WAREHOUSE_FINDER_RULES=夜間フォーム探し' >> .env; } && \
 pm2 delete form-finder-wh-night && \
 pm2 start cli/find-forms.js --name form-finder-wh-night -- --source warehouse --night --loop --concurrency 5 --finder-rules 夜間フォーム探し && \
+pm2 restart webdock && \
 pm2 save
 ```
 
-起動のログ(`pm2 logs form-finder-wh-night --lines 20 --nostream`)に「業種ルール: 問い合わせ営業 ＋ 夜間フォーム探し(フォーム探し用)」と出れば反映されています。元に戻すときは、同じブロックから `--finder-rules 夜間フォーム探し` を消して実行します。
+起動のログ(`pm2 logs form-finder-wh-night --lines 20 --nostream`)に「業種ルール: 問い合わせ営業 ＋ 夜間フォーム探し(フォーム探し用)」と出れば反映されています。元に戻すときは、`.env` の `WAREHOUSE_FINDER_RULES` の行を消し、同じブロックから `.env` に追記する行と `--finder-rules 夜間フォーム探し` を除いて実行します。
 
 ### 会社の規模チェック(従業員数・資本金・上場)
 

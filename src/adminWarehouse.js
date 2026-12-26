@@ -647,26 +647,16 @@ function registerAdminWarehouse(app, deps = {}) {
   // 裏実行は server.js が autoRefresh: true で明示したときだけ始める(テストなどでは勝手にDBへ接続しない)
   if (deps.autoRefresh === true && !deps.statsRefresher) statsRefresher.start().catch((e) => console.error('[admin] stats start error:', e && e.message));
 
-  // --- 「業種ルールを通る残り」: 60分に1回だけ裏で数える(画面は保存済みの結果を読むだけ)。server.js が autoRefresh: true のときだけ始める ---
+  // --- 「夜間フォーム探しで調べる残り」: 60分に1回だけ裏で数える(画面は保存済みの結果を読むだけ)。server.js が autoRefresh: true のときだけ始める ---
+  // WAREHOUSE_FINDER_RULES: 夜間フォーム探し(pm2)の --finder-rules と同じ名前。無ければ基本ルールだけで数える
   const rulesCounter = deps.rulesCounter || (() => {
-    const { createRulesCounter, scanRules, PAGE } = require('./nightRulesCount');
+    const { createRulesCounter, scanNightRules } = require('./nightRulesCount');
+    const finderRules = String(process.env.WAREHOUSE_FINDER_RULES || '').trim() || null;
     return createRulesCounter({
       getPool: () => nightStore.pool(),
       store: deps.statsStore !== undefined ? deps.statsStore : defaultStatsStore,
-      scan: async (pool) => {
-        // 夜間フォーム探し(fetchPrioritized)と同じ対象クエリ・同じ判定
-        const F = require('../cli/find-forms');
-        const P = require('../cli/warehouse-promote');
-        const base = F.parseArgs(['--source', 'warehouse', '--night']);
-        const rules = P.loadRules(undefined);
-        // ルールが読めないときは数えない(全件が「通る」と表示されて誤解を招くため)。失敗扱いにして前回の結果を残す
-        if (!rules) throw new Error('業種ルール(rules/問い合わせ営業.json)が見つかりません');
-        return scanRules({
-          pool, pageSize: PAGE, isNoPhone: P.isNoPhone,
-          check: require('./rules').compileRules(rules),
-          buildQuery: ({ cursor, limit }) => F.buildWarehouseTargetQuery({ ...base, night: true, priority: true, order: 'id', limit, cursor }),
-        });
-      },
+      scan: (pool) => scanNightRules({ pool, finderRules }),
+      accept: (v) => (v.finderRules || '') === (finderRules || ''),
       intervalMs: envMinutes(process.env.ADMIN_RULES_COUNT_MINUTES, 60) * 60000,
       onError: (e) => console.error('[admin] rulesCount error:', e && e.message),
     });
@@ -1231,7 +1221,7 @@ function registerAdminWarehouse(app, deps = {}) {
 
   app.use('/admin', (req, res, next) => { if (!req.path.startsWith('/warehouse')) return res.status(404).type('text/plain').send('Not Found'); next(); });
   app.use(BASE, router);
-  return { enabled: true, uploadDir, exportDir, jobs, statsRefresher };
+  return { enabled: true, uploadDir, exportDir, jobs, statsRefresher, rulesCounter };
 }
 
 module.exports = {

@@ -7,7 +7,7 @@
 <section class="adm-card">
   <h1>夜間フォーム探し</h1>
   <p class="adm-help">倉庫の店のホームページから、問い合わせフォームのURLを夜間に自動で探します(フォームの送信はしません)。
-    電話番号あり・業種ルールを通る店を、口コミの多い順に調べます。同じサイトへは10秒以上あけ、統合済みの店は対象にしません。</p>
+    電話番号があり、フォーム探し用の業種ルールを通る店を、新しく取り込んだ順に調べます。同じサイトへは10秒以上あけ、統合済みの店は対象にしません。</p>
   <% if (sched) { %>
   <p class="adm-big">いまの設定:
     <strong><%= sched.start %>時〜<%= sched.end %>時</strong>
@@ -39,19 +39,19 @@
 <section class="adm-card">
   <h2>進み具合</h2>
   <%- include('_statsbar') %>
-  <p class="adm-big">今夜(<%= stats.since.slice(5, 16) %> 以降)の処理: <strong><%= n(stats.totals.tonight) %></strong> 件 /
-    残りの対象: <strong><%= n(stats.totals.remaining) %></strong> 件
-    <span class="adm-help">(残りはURLと電話番号があって未調査の店。業種ルールで外れる店も含みます)</span></p>
+  <p class="adm-big">今夜(<%= stats.since.slice(5, 16) %> 以降)の処理: <strong><%= n(stats.totals.tonight) %></strong> 件</p>
   <%- include('_rulescount') %>
   <p>あり <strong><%= n(stats.totals.found) %></strong> / なし <strong><%= n(stats.totals.none) %></strong> /
     要確認 <strong><%= n(stats.totals.needs) %></strong> / エラー <strong><%= n(stats.totals.err) %></strong></p>
   <div class="adm-scroll">
   <table class="adm-table">
-    <thead><tr><th>都道府県</th><th>あり</th><th>なし</th><th>要確認</th><th>エラー</th><th>今夜の処理</th><th>残り</th></tr></thead>
+    <thead><tr><th>都道府県</th><th>あり</th><th>なし</th><th>要確認</th><th>エラー</th><th>今夜の処理</th></tr></thead>
     <tbody>
-    <% stats.rows.forEach(function (r) { %>
+    <%# 調べた数がまだ無い県は出さない。並びは調べた件数の多い順 %>
+    <% const done = (r) => r.found + r.none + r.needs + r.err; %>
+    <% stats.rows.filter((r) => done(r) + r.tonight > 0).sort((a, b) => done(b) - done(a)).forEach(function (r) { %>
       <tr><td><%= r.prefecture %></td><td><%= n(r.found) %></td><td><%= n(r.none) %></td><td><%= n(r.needs) %></td>
-        <td><%= n(r.err) %></td><td><%= n(r.tonight) %></td><td><%= n(r.remaining) %></td></tr>
+        <td><%= n(r.err) %></td><td><%= n(r.tonight) %></td></tr>
     <% }) %>
     </tbody>
   </table>
