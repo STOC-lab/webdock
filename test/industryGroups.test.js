@@ -10,11 +10,22 @@ function eq(a, b, msg) {
 const ok = (c, msg) => eq(!!c, true, msg);
 
 // 定義: 表示順と、今までの既定
-eq(INDUSTRY_GROUPS.map((g) => g.id), ['factory', 'beauty_health', 'beauty', 'reform', 'food'], '表示順');
+eq(INDUSTRY_GROUPS.map((g) => g.id), ['factory', 'beauty_health', 'beauty', 'reform', 'food', 'care'], '表示順');
 eq(DEFAULT_MAIN_CATEGORY, '製造,加工,建設,工事,工務店,板金,鉄工,製作所,塗装,設備,機械,金属,工場,整備', '既定値は今までと同じ並び');
 eq(keywordsFor(['factory']).join(','), DEFAULT_MAIN_CATEGORY, 'factory = 既定値');
 ok(INDUSTRY_GROUPS.every((g) => g.label && g.keywords.length && g.keywords.every((k) => k && k.length <= 20)), '各グループにラベルとキーワード(1語20文字まで)');
 eq(INDUSTRY_GROUPS.find((g) => g.id === 'beauty').keywords, ['美容院', '美容室', 'ヘアサロン', '理容', '床屋', 'ネイル', 'まつげ', 'アイラッシュ'], 'beauty の中身');
+
+eq(keywordsFor(['care']), ['介護', '福祉', 'デイサービス', 'デイケア', '障害', '放課後', 'グループホーム', '老人ホーム', '訪問看護', '高齢者'], '介護・福祉の中身');
+eq(INDUSTRY_GROUPS.find((g) => g.id === 'care').label, '介護・福祉', '介護・福祉のラベル');
+// 全グループを選んでも、管理画面の語数の上限(adminWarehouse.js の MAX_CATEGORY_WORDS)に収まる
+{
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'adminWarehouse.js'), 'utf8');
+  const max = Number(/const MAX_CATEGORY_WORDS = (\d+);/.exec(src)[1]);
+  const all = keywordsFor(INDUSTRY_GROUPS.map((g) => g.id)).length;
+  eq(all, 74, '全グループの語数');
+  ok(all <= max, `全グループの語数 ${all} <= ${max}`);
+}
 
 // keywordsFor: 定義の順・重複なし・未知は無視
 eq(keywordsFor([]), [], '空');

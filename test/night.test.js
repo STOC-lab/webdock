@@ -320,7 +320,7 @@ const errResult = (note) => okResult({ status: 'error', note });
     const reg = registerAdminWarehouse(app, {
       password: 'correct-horse-battery', allowIps: '203.0.113.10', secret: 's', jobs: { start() {}, get() {}, list: () => [], running: () => null },
       queryStats: async () => ({ total: 0, rows: [], sizeAvailable: true }), statsStore: null,
-      nightStore: { schedule: async () => sched, save: async (m) => { saved.push(m); }, stats: async () => ({ since: '2026-11-08 22:00:00', totals: { found: 5, none: 3, needs: 2, err: 4, tonight: 7, remaining: 100 }, rows: [{ prefecture: '鳥取県', found: 5, none: 3, needs: 2, err: 4, tonight: 7, remaining: 100 }], reasons: [{ note: 'HTTP 403', n: 4 }] }) },
+      nightStore: { schedule: async () => sched, save: async (m) => { saved.push(m); }, stats: async () => ({ since: '2026-11-08 22:00:00', totals: { found: 5, none: 3, needs: 2, err: 4, tonight: 7, remaining: 100 }, rows: [{ prefecture: '鳥取県', found: 5, none: 3, needs: 2, err: 4, tonight: 7, remaining: 100 }, { prefecture: '島根県', found: 0, none: 0, needs: 0, err: 0, tonight: 0, remaining: 100 }], reasons: [{ note: 'HTTP 403', n: 4 }] }) },
     });
     const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
     const base = `http://127.0.0.1:${server.address().port}/admin/warehouse`;
@@ -342,6 +342,9 @@ const errResult = (note) => okResult({ status: 'error', note });
     ok(html.includes('時点の集計') && html.includes('今すぐ更新'), '「○時○分時点の集計」と今すぐ更新ボタン');
     ok(html.includes('22時〜6時') && html.includes('鳥取県') && html.includes('HTTP 403') && html.includes('今夜'), '設定・県別の件数・エラー理由・今夜の処理を表示');
     ok(html.includes('>5<') || html.includes('5</td>'), 'あり件数');
+    ok(!html.includes('残りの対象') && !html.includes('<th>残り</th>') && !html.includes('ルールで外れる') && !/>100</.test(html), '関係ない残りの数字は出さない');
+    ok(!html.includes('島根県'), '調べた数がまだ無い県は出さない');
+    ok(html.includes('夜間フォーム探しで調べる残り'), '残りの表示名');
     const csrf = (/name="_csrf" value="([^"]+)"/.exec(html) || [])[1];
     const post = (body) => fetch(base + '/night/settings', { method: 'POST', redirect: 'manual', headers: { ...H, ...URLENC, cookie }, body });
     const bad = await post('start=25&end=6&_csrf=' + csrf);
@@ -352,6 +355,36 @@ const errResult = (note) => okResult({ status: 'error', note });
     eq([good.status, saved[0]], [200, { night_start: '21', night_end: '5', night_enabled: '1', night_from: '' }], '保存できる');
     ok((await good.text()).includes('保存しました'), '保存の通知');
     server.close();
+  }
+
+  // ---- 管理画面の残りの件数(環境変数 WAREHOUSE_FINDER_RULES あり/なし/壊れたファイル) ----
+  {
+    const shop = (id, category_main) => ({ id, phone: '078-000-0000', name: '山田', category_main, website_url: 'https://example.com/' });
+    const nightStore = {
+      schedule: async () => ({ start: 22, end: 6, enabled: true, from: '', source: 'db', tableReady: true }), save: async () => {},
+      stats: async () => ({ since: '2026-11-08 22:00:00', totals: { found: 0, none: 0, needs: 0, err: 0, tonight: 0, remaining: 0 }, rows: [], reasons: [] }),
+      pool: () => ({ async query() { return [[shop(2, '花屋'), shop(1, '美容院')]]; } }),
+    };
+    const before = process.env.WAREHOUSE_FINDER_RULES;
+    for (const [env, want, label] of [[undefined, '<strong>1</strong> 件', 'なし'], ['夜間フォーム探し', '<strong>2</strong> 件', 'あり'], ['無いルール', '集計エラー', '無いファイル']]) {
+      if (env === undefined) delete process.env.WAREHOUSE_FINDER_RULES; else process.env.WAREHOUSE_FINDER_RULES = env;
+      const app = express();
+      const reg = registerAdminWarehouse(app, { password: 'correct-horse-battery', allowIps: '203.0.113.10', secret: 's', jobs: { start() {}, get() {}, list: () => [], running: () => null }, queryStats: async () => ({ total: 0, rows: [], sizeAvailable: true }), statsStore: null, nightStore });
+      const origError = console.error;
+      console.error = () => {};
+      try { await reg.rulesCounter.refresh().done; } finally { console.error = origError; }
+      const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+      const base = `http://127.0.0.1:${server.address().port}/admin/warehouse`;
+      const H = { 'X-Real-IP': '203.0.113.10' };
+      const lr = await fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { ...H, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'password=correct-horse-battery' });
+      const res = await fetch(base + '/night', { headers: { ...H, cookie: (lr.headers.get('set-cookie') || '').split(';')[0] } });
+      const html = await res.text();
+      eq(res.status, 200, '環境変数' + label + ': 画面は開ける');
+      ok(html.includes('夜間フォーム探しで調べる残り') && html.includes(want) && !html.includes('ルールで外れる'), '環境変数' + label + ': ' + want);
+      if (env === '無いルール') ok(html.includes('追加ルールのファイルが見つかりません'), '理由を画面に出す');
+      server.close();
+    }
+    if (before === undefined) delete process.env.WAREHOUSE_FINDER_RULES; else process.env.WAREHOUSE_FINDER_RULES = before;
   }
 
   console.log(`night: ${pass} passed, ${fail} failed`);
