@@ -120,13 +120,13 @@ const ent = (pc, name, ageMin, size = 100) => ({ pc, name, size, mtimeMs: NOW.ge
   const inRegion = regions.split('\n').filter((l) => /地方' = @\(/.test(l)).flatMap((l) => l.split('@(')[1].match(/[^',()\r\n ]+/g));
   eq([...inRegion].sort(), PREFECTURES.filter((p) => p !== '北海道').sort(), 'PC側: 地方の表は北海道以外の46都府県を1回ずつ');
   ok(/'近畿地方' = @\('三重県'/.test(regions) && /'沖縄県'\)/.test(regions.split('\n').find((l) => l.includes('九州地方'))) && psCode.includes('\\茨木県'), 'PC側: 三重は近畿・沖縄は九州・茨木県のフォルダも使う');
-  ok(psCode.indexOf('AppendAllText($SentFile') > 0 && psCode.indexOf('AppendAllText($SentFile') < psCode.indexOf('if ($recorded) { Move-Sent $f $root }'), 'PC側: 送信の記録を書いてから移す');
-  ok(/while \(Test-Path -LiteralPath \(Join-Path \$folder \$name\)\)/.test(psCode) && /File\]::Copy\(\$file\.FullName, \$dest, \$false\)[\s\S]*\$item\.Length -ne[\s\S]*File\]::Delete\(\$file\.FullName\)/.test(psCode), 'PC側: 上書きせず、コピー→大きさ確認→元を消す');
-  ok(/-not \(\$KeepDays -gt 0\)\) \{ return \}/.test(psCode) && /\$f\.Length -eq \$p\[1\]/.test(psCode) && /\$since -gt \$expire/.test(psCode), 'PC側: 0なら消さない・記録と同じ大きさ・日数で判断');
+  ok(psCode.indexOf('AppendAllText($SentFile') > 0 && psCode.indexOf('AppendAllText($SentFile') < psCode.indexOf('if ($recorded) { Move-Sent $f $root $key $sentHash }'), 'PC側: 送信の記録を書いてから移す');
+  ok(/while \(Test-Path -LiteralPath \(Join-Path \$folder \$name\)\)/.test(psCode) && /File\]::Copy\(\$source, \$dest, \$false\)[\s\S]*\$hash -ne \(Get-Sha \$source\)[\s\S]*File\]::Delete\(\$source\)/.test(psCode), 'PC側: 上書きせず、コピー→中身の確認→元を消す');
+  ok(/-not \(\$KeepDays -gt 0\) -or \$script:BinStop\) \{ return \}/.test(psCode) && /\$f\.Length -eq \$p\[1\]/.test(psCode) && /\$since -gt \$expire/.test(psCode), 'PC側: 0なら消さない・記録と同じ大きさ・日数で判断');
   ok(!/Remove-Item[^\r\n]*-Recurse|-File -Recurse|-Recurse -File/.test(psCode), 'PC側: フォルダごと消さない・下の階層を拾わない');
   ok(/^\$CleanOldArchive\s+= \$false\s+#/m.test(box) && /\$old = \$CleanOldArchive -and \$ArchiveDir/.test(psCode), 'PC側: 前からあるCSVは、既定では消さない・$ArchiveDir が空なら効かない');
   ok(/RecycleOption\]::SendToRecycleBin/.test(psCode) && !/RecycleOption\]::DeletePermanently/.test(psCode) && (psCode.match(/File\]::Delete\(/g) || []).length === 1, 'PC側: 古い分はごみ箱へ(File.Delete は移すときの元ファイルだけ)');
-  ok(psCode.indexOf('AppendAllText((Join-Path $root $MoveLog)') > 0 && psCode.indexOf('AppendAllText((Join-Path $root $MoveLog)') < psCode.indexOf('[System.IO.File]::Delete($file.FullName)'), 'PC側: 移した記録を書いてから元を消す');
+  ok(psCode.indexOf('Add-MoveRecord $root (') > 0 && psCode.indexOf('Add-MoveRecord $root (') < psCode.indexOf('[System.IO.File]::Delete($source)'), 'PC側: 移した記録を書いてから元を消す');
   ok(/param\(\[switch\]\$ListOnly\)/.test(psCode) && /'Junction' -or \$i\.LinkType -eq 'SymbolicLink'/.test(psCode), 'PC側: -ListOnly がある・リンクの先はたどらない');
   // cron のひな形
   const cronT = fs.readFileSync(path.join(__dirname, '..', 'ops', 'cron.d', 'webdock-inbox-import.template'), 'utf8');

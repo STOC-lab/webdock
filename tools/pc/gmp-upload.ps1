@@ -150,12 +150,32 @@ function Get-KnownFolders {
     return $list
 }
 
+# ジャンクション・シンボリックリンクか(調べられないときも、触らないように $true)。OneDrive のフォルダは LinkType が付かないので $false
+function Test-IsLink([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    try { $i = Get-Item -LiteralPath $path -Force -ErrorAction Stop } catch { return $true }
+    return ($i.LinkType -eq 'Junction' -or $i.LinkType -eq 'SymbolicLink')
+}
+
+# 移し先そのものか、途中の地方・県のフォルダがリンクか
+function Test-LinkedPath([string]$root, [string]$folderRel) {
+    $path = $root.TrimEnd('\', '/')
+    if (Test-IsLink $path) { return $true }
+    foreach ($part in $folderRel.Split('\')) {
+        if (-not $part) { continue }
+        $path = Join-Path $path $part
+        if (Test-IsLink $path) { return $true }
+    }
+    return $false
+}
+
 # 移し先: $ArchiveDir が空なら「送ったフォルダ\送信済み」。指定したフォルダが見つからないときは、作らずに $null(移動も削除もしない)
 function Get-ArchiveRoot([string]$dir) {
-    if (-not $ArchiveDir) { return (Join-Path $dir $DoneName) }
-    if ([System.IO.Path]::IsPathRooted($ArchiveDir) -and (Test-Path -LiteralPath $ArchiveDir -PathType Container)) { return $ArchiveDir }
-    Write-Log ('移し先($ArchiveDir)が見つからないので、今回は移動も削除もしません: ' + $ArchiveDir)
-    return $null
+    if (-not $ArchiveDir) { $root = Join-Path $dir $DoneName }
+    elseif ([System.IO.Path]::IsPathRooted($ArchiveDir) -and (Test-Path -LiteralPath $ArchiveDir -PathType Container)) { $root = $ArchiveDir }
+    else { Write-Log ('移し先($ArchiveDir)が見つからないので、今回は移動も削除もしません: ' + $ArchiveDir); return $null }
+    if (Test-LinkedPath $root '') { Write-Log ('移し先がリンク(ジャンクション・シンボリックリンク)なので、移動も削除もしません: ' + $root); return $null }
+    return $root
 }
 
 # 移し先の県: ファイル名(日本語・ローマ字)から。名前に無ければ中身の住所から。分からなければ 県不明
@@ -171,31 +191,84 @@ function Get-FilePref($file) {
     return $NoPref
 }
 
+# ファイルの中身の SHA256
+function Get-Sha([string]$path) {
+    $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]'ReadWrite, Delete'))
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { return [System.BitConverter]::ToString($sha.ComputeHash($fs)) } finally { $sha.Dispose() }
+    } finally { $fs.Dispose() }
+}
+
+# 元のファイルの名前・大きさ・更新日時が、送ったときの記録と同じか
+function Assert-Unchanged([string]$path, [string]$key) {
+    if ((Get-Key (Get-Item -LiteralPath $path -Force -ErrorAction Stop)) -ne $key) { throw '送ったあとに書き換わっています(次回、新しいファイルとして送ります)' }
+}
+
+# 移動の記録が無くなっていて、書き直しの途中の控え(.bak・.tmp)があれば、そこから戻す
+function Repair-MoveLog([string]$logPath) {
+    if (Test-Path -LiteralPath $logPath) { return }
+    foreach ($spare in ($logPath + '.bak'), ($logPath + '.tmp')) {
+        if (Test-Path -LiteralPath $spare) { [System.IO.File]::Copy($spare, $logPath); return }
+    }
+}
+
+function Add-MoveRecord([string]$root, [string]$record) {
+    $logPath = Join-Path $root $MoveLog
+    Repair-MoveLog $logPath
+    # 前の書き込みが行の途中で止まっていたら、改行してから足す(次の行とつながらないように)
+    if (Test-Path -LiteralPath $logPath) {
+        $text = [System.IO.File]::ReadAllText($logPath, $Utf8)
+        if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { $record = "`r`n" + $record }
+    }
+    [System.IO.File]::AppendAllText($logPath, $record, $Utf8)
+}
+
+# 移動の記録を書き直す。一時ファイルに書いてから入れ替えるので、途中で止まっても元の記録が残る
+function Save-MoveLog([string]$logPath, [string[]]$lines) {
+    $tmp = $logPath + '.tmp'
+    [System.IO.File]::WriteAllLines($tmp, $lines, $Utf8)
+    [System.IO.File]::Replace($tmp, $logPath, $logPath + '.bak')
+}
+
 # 送ったCSVを県のフォルダへ移す。同じ名前があれば上書きせず _2 などを付ける。移せなくても(開いている等)次回また移す
-#   ドライブをまたいでも壊れないように、コピー → 大きさを確認 → 元を消す、の順で行う
-function Move-Sent($file, [string]$root) {
+#   ドライブをまたいでも壊れないように、コピー → 中身(SHA256)を確認 → 記録 → 元を消す、の順で行う
+#   $key=送ったときの「名前・大きさ・更新日時」。$sentHash=今回送った中身の SHA256(前に送った分は空)
+function Move-Sent($file, [string]$root, [string]$key, [string]$sentHash) {
     if (-not $root) { return }
     $copied = $null
+    $lock = $null
     try {
+        $source = $file.FullName
+        # ほかのアプリが書き込み中なら開けない。開いている間は、ほかから書き込めない
+        $lock = [System.IO.File]::Open($source, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]'Read, Delete'))
+        Assert-Unchanged $source $key
         $folderRel = Get-PrefFolder $root (Get-FilePref $file)
+        if (Test-LinkedPath $root $folderRel) { throw '移し先の途中がリンク(ジャンクション・シンボリックリンク)なので、移しません' }
         $folder = Join-Rel $root $folderRel
         [void][System.IO.Directory]::CreateDirectory($folder)
         $name = $file.Name; $n = 1
         while (Test-Path -LiteralPath (Join-Path $folder $name)) { $n++; $name = $file.BaseName + '_' + $n + $file.Extension }
         $dest = Join-Path $folder $name
-        [System.IO.File]::Copy($file.FullName, $dest, $false)
+        [System.IO.File]::Copy($source, $dest, $false)
         $copied = $dest
         $item = Get-Item -LiteralPath $dest -ErrorAction Stop
-        if ($item.Length -ne (Get-Item -LiteralPath $file.FullName -ErrorAction Stop).Length) { throw 'コピー先の大きさが違います' }
+        $hash = Get-Sha $dest
+        if ($hash -ne (Get-Sha $source)) { throw 'コピー先の中身が違います' }
+        if ($sentHash -and $hash -ne $sentHash) { throw '送った中身と違います' }
         # 元を消す前に記録する(記録の無い移したファイルが、古い更新日ですぐ消える対象にならないように)。書けなければ移さない
-        $rec = $folderRel + '\' + $name + "`t" + $item.Length + "`t" + $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss', $Inv) + "`t" + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $Inv) + "`r`n"
-        [System.IO.File]::AppendAllText((Join-Path $root $MoveLog), $rec, $Utf8)
-        [System.IO.File]::Delete($file.FullName)
+        Add-MoveRecord $root ($folderRel + '\' + $name + "`t" + $item.Length + "`t" + $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss', $Inv) + "`t" + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $Inv) + "`r`n")
+        # 消す直前にもう一度確かめる
+        Assert-Unchanged $source $key
+        if ($hash -ne (Get-Sha $source)) { throw '送ったあとに書き換わっています' }
+        [System.IO.File]::Delete($source)
     } catch {
-        # 元を消せなかったときは、今作ったコピーを片づける(次回また同じ名前で移せるように)。元のファイルがあるときだけ
+        # 移せなかったときは、今作ったコピーを片づける。元のファイルがあるときだけ
         if ($copied -and (Test-Path -LiteralPath $file.FullName)) { Remove-Item -LiteralPath $copied -Force -ErrorAction SilentlyContinue }
-        Write-Log ('移せませんでした(次回また移します): ' + $file.Name + ' → ' + $_.Exception.Message)
+        Write-Log ('移せませんでした(次回また確かめます): ' + $file.Name + ' → ' + $_.Exception.Message)
         return
+    } finally {
+        if ($lock) { $lock.Dispose() }
     }
     Write-Log ('移動: ' + $file.Name + ' → ' + (Join-Rel $root ($folderRel + '\' + $name)))
 }
@@ -213,7 +286,7 @@ function Get-ArchiveFiles([string]$dir, [string]$rel) {
     }
 }
 
-# 「いちばん新しい1つは残す」対象の県のフォルダ(相対パス)。県のフォルダでなければ ''(全国・県不明など)
+# 「1つは残す」対象の県のフォルダ(相対パス)。県のフォルダでなければ ''(全国・県不明など)
 function Get-CountyFolder([string]$rel) {
     $part = $rel.Split('\')
     if ($part.Length -lt 2) { return '' }
@@ -228,10 +301,14 @@ function Get-CountyFolder([string]$rel) {
 function Get-CleanPlan([string]$root, [string[]]$skipDirs) {
     $logPath = Join-Path $root $MoveLog
     $lines = @()
-    if (Test-Path -LiteralPath $logPath) {
-        try { $lines = @([System.IO.File]::ReadAllLines($logPath, $Utf8)) }
-        catch { Write-Log ('移した記録を読めないので、今回は消しません: ' + $_.Exception.Message); return $null }
-    }
+    try {
+        if (-not $ListOnly) { Repair-MoveLog $logPath }
+        $readPath = $logPath
+        if (-not (Test-Path -LiteralPath $readPath)) {
+            foreach ($spare in ($logPath + '.bak'), ($logPath + '.tmp')) { if (Test-Path -LiteralPath $spare) { $readPath = $spare; break } }
+        }
+        if (Test-Path -LiteralPath $readPath) { $lines = @([System.IO.File]::ReadAllLines($readPath, $Utf8)) }
+    } catch { Write-Log ('移した記録を読めないので、今回は消しません: ' + $_.Exception.Message); return $null }
     $old = $CleanOldArchive -and $ArchiveDir
     $plan = @{ LogPath = $logPath; Lines = $lines; Targets = @(); Newest = @{} }
     if (-not $old -and $lines.Count -eq 0) { return $plan }
@@ -247,10 +324,18 @@ function Get-CleanPlan([string]$root, [string[]]$skipDirs) {
     $expire = $now.AddDays(-$KeepDays)
     $files = @(Get-ArchiveFiles $root '' | Where-Object { $_.File.Name -match $Accepted })
 
-    # 県のフォルダごとに、いちばん新しい gmp_*.csv 1つ(日付のフォルダの中も含む)は残す
-    foreach ($x in ($files | Where-Object { $_.File.Name -like 'gmp_*.csv' -and $_.File.LastWriteTime -le $now } | Sort-Object @{ Expression = { $_.File.LastWriteTime }; Descending = $true }, @{ Expression = { $_.Rel } })) {
+    # 県のフォルダごとに gmp_*.csv を1つ残す(日付のフォルダの中も含む):
+    #   いちばん大きいものの半分以上の大きさの中で、いちばん新しい1つ(病院だけ・一部の市だけの小さいCSVを残さないため)
+    $gmp = @($files | Where-Object { $_.File.Name -like 'gmp_*.csv' -and $_.File.LastWriteTime -le $now } |
+        Sort-Object @{ Expression = { $_.File.LastWriteTime }; Descending = $true }, @{ Expression = { $_.Rel } })
+    $largest = @{}
+    foreach ($x in $gmp) {
         $county = Get-CountyFolder $x.Rel
-        if ($county -and -not $plan.Newest.ContainsKey($county)) { $plan.Newest[$county] = $x.Rel }
+        if ($county -and $x.File.Length -gt $largest[$county]) { $largest[$county] = $x.File.Length }
+    }
+    foreach ($x in $gmp) {
+        $county = Get-CountyFolder $x.Rel
+        if ($county -and -not $plan.Newest.ContainsKey($county) -and ($x.File.Length * 2) -ge $largest[$county]) { $plan.Newest[$county] = $x.Rel }
     }
 
     foreach ($x in $files) {
@@ -274,12 +359,25 @@ function Get-CleanPlan([string]$root, [string[]]$skipDirs) {
         if ($since -gt $expire) { continue }
         $county = Get-CountyFolder $rel
         if ($county -and $plan.Newest[$county] -eq $rel) { continue }
-        $plan.Targets += New-Object psobject -Property @{ File = $f; Rel = $rel; Since = $since; Recorded = [bool]$p; NoBin = (Get-NoBinReason $f) }
+        $plan.Targets += New-Object psobject -Property @{ File = $f; Rel = $rel; Since = $since; Recorded = [bool]$p; NoBin = (Get-NoBinReason $f); Length = $f.Length; Ticks = $f.LastWriteTimeUtc.Ticks }
     }
     return $plan
 }
 
-# このドライブ・大きさでごみ箱が使えるか。使えないと分かるときは理由(Windows は黙って完全削除することがあるため、先に確かめる)
+# レジストリのキーの値。キーが無ければ $null(設定されていない)。読めなければ例外
+function Get-RegValues([string]$path) {
+    try { return (Get-ItemProperty -LiteralPath $path -ErrorAction Stop) }
+    catch [System.Management.Automation.ItemNotFoundException] { return $null }
+}
+
+# ドライブ(C: など)の番号({GUID})。分からなければ ''
+function Get-VolumeGuid([string]$letter) {
+    $volume = Get-CimInstance -ClassName Win32_Volume -Filter ("DriveLetter='" + $letter + "'") -ErrorAction Stop
+    return [regex]::Match([string]$volume.DeviceID, '\{[0-9a-fA-F-]+\}').Value
+}
+
+# このドライブ・大きさでごみ箱が使えるか。使えない・確かめられないときは理由(Windows は黙って完全削除することがあるため、先に確かめる)
+#   グループポリシーと全体の設定は「無ければ制限なし」。ドライブごとの設定は、読めて「有効・上限以内」と分かるときだけ使う
 function Get-VolumeBinReason($file) {
     try {
         $path = $file.FullName
@@ -288,23 +386,19 @@ function Get-VolumeBinReason($file) {
         $drive = New-Object System.IO.DriveInfo([System.IO.Path]::GetPathRoot($path))
         if ($drive.DriveType -ne [System.IO.DriveType]::Fixed) { return 'ごみ箱の無いドライブ(ネットワーク・USBなど)' }
         foreach ($hive in 'HKCU:', 'HKLM:') {
-            $policy = Get-ItemProperty -Path ($hive + '\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer') -ErrorAction SilentlyContinue
+            $policy = Get-RegValues ($hive + '\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer')
             if ($policy.NoRecycleFiles -eq 1) { return 'ごみ箱を使わない設定' }
         }
-        $keys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume'
-        if (Test-Path -Path $keys) {
-            $letter = $drive.Name.Substring(0, 2)
-            $volume = Get-CimInstance -ClassName Win32_Volume -Filter ("DriveLetter='" + $letter + "'") -ErrorAction SilentlyContinue
-            $guid = [regex]::Match([string]$volume.DeviceID, '\{[0-9a-fA-F-]+\}').Value
-            # このドライブの設定が分からないときは、全ドライブの設定を見る(安全側)
-            foreach ($key in @(Get-ChildItem -Path $keys -ErrorAction Stop | Where-Object { -not $guid -or $_.PSChildName -eq $guid })) {
-                $v = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction Stop
-                if ($v.NukeOnDelete -eq 1) { return 'ごみ箱を使わない設定' }
-                if ($v.MaxCapacity -ne $null -and $file.Length -gt ([long]$v.MaxCapacity * 1MB)) { return 'ごみ箱の上限より大きい' }
-            }
-        }
+        $base = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket'
+        if ((Get-RegValues $base).NukeOnDelete -eq 1) { return 'ごみ箱を使わない設定' }
+        $guid = Get-VolumeGuid $drive.Name.TrimEnd('\')
+        if (-not $guid) { return 'ごみ箱の設定を確かめられない(ドライブの番号が分からない)' }
+        $v = Get-RegValues ($base + '\Volume\' + $guid)
+        if ($null -eq $v -or $null -eq $v.NukeOnDelete -or $null -eq $v.MaxCapacity) { return 'ごみ箱の設定を確かめられない(このドライブの設定が無い)' }
+        if ($v.NukeOnDelete -ne 0) { return 'ごみ箱を使わない設定' }
+        if ($file.Length -gt ([long]$v.MaxCapacity * 1MB)) { return 'ごみ箱の上限より大きい' }
         return ''
-    } catch { return ('ごみ箱を確かめられない: ' + $_.Exception.Message) }
+    } catch { return ('ごみ箱の設定を確かめられない: ' + $_.Exception.Message) }
 }
 
 # ごみ箱へ入れられない理由('' なら入れられる)。確認やエラーの画面で止まりそうなものも、先に外す
@@ -329,21 +423,70 @@ function Send-ToRecycleBin([string]$path) {
     if (Test-Path -LiteralPath $path) { throw 'ファイルが残っています' }
 }
 
+# そのドライブの、自分用のごみ箱のフォルダ($Recycle.Bin\自分のSID)
+function Get-RecycleDir([string]$path) {
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    return (Join-Path (Join-Path ([System.IO.Path]::GetPathRoot($path)) '$Recycle.Bin') $sid)
+}
+
+# ごみ箱の中の「元の場所」の控え($I…)の名前の一覧
+function Get-RecycleIndex([string]$dir) {
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    return @(Get-ChildItem -LiteralPath $dir -Filter '$I*' -File -Force -ErrorAction Stop | ForEach-Object { $_.Name })
+}
+
+# 控え($I…)に書かれた元の場所。読めなければ ''
+function Get-RecycleOriginal([string]$path) {
+    try {
+        $b = [System.IO.File]::ReadAllBytes($path)
+        if ($b.Length -lt 28) { return '' }
+        $version = [System.BitConverter]::ToInt64($b, 0)
+        if ($version -eq 2) { return [System.Text.Encoding]::Unicode.GetString($b, 28, 2 * [System.BitConverter]::ToInt32($b, 24)).TrimEnd([char]0) }
+        if ($version -eq 1) { return [System.Text.Encoding]::Unicode.GetString($b, 24, $b.Length - 24).TrimEnd([char]0) }
+        return ''
+    } catch { return '' }
+}
+
+# ごみ箱に、そのファイルの項目が増えたか
+function Test-Recycled([string]$dir, [string[]]$before, [string]$original) {
+    try {
+        foreach ($name in (Get-RecycleIndex $dir)) {
+            if ($before -contains $name) { continue }
+            if ((Get-RecycleOriginal (Join-Path $dir $name)) -eq $original -and (Test-Path -LiteralPath (Join-Path $dir ('$R' + $name.Substring(2))))) { return $true }
+        }
+    } catch { }
+    return $false
+}
+
 # 消す対象を、ごみ箱へ入れる
 function Remove-Expired([string]$root, [string[]]$skipDirs) {
-    if (-not ($KeepDays -gt 0)) { return }
+    if (-not ($KeepDays -gt 0) -or $script:BinStop) { return }
     $plan = Get-CleanPlan $root $skipDirs
     if (-not $plan) { return }
     $gone = @{}
     $kept = @{}
     foreach ($t in $plan.Targets) {
         $path = $t.File.FullName
-        if ($t.NoBin) { $kept[$t.NoBin] = 1 + $kept[$t.NoBin]; continue }
         try {
+            # 消す直前にもう一度、一覧を作ったときと同じ通常のファイルか確かめる
+            $cur = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+            $folderRel = $t.Rel.Substring(0, [math]::Max(0, $t.Rel.LastIndexOf('\')))
+            if ($cur.PSIsContainer -or (Test-LinkedPath $root $folderRel) -or (Test-IsLink $path) -or $cur.Length -ne $t.Length -or $cur.LastWriteTimeUtc.Ticks -ne $t.Ticks) {
+                Write-Log ('一覧を作ったあとに変わったので残します: ' + $path); continue
+            }
+            $why = Get-NoBinReason $cur
+            if ($why) { $kept[$why] = 1 + $kept[$why]; continue }
+            $binDir = Get-RecycleDir $path
+            $before = @(Get-RecycleIndex $binDir)
             Send-ToRecycleBin $path
-            $gone[$t.Rel] = $true
-            Write-Log ('ごみ箱へ(' + $KeepDays + '日経過): ' + $path)
-        } catch { Write-Log ('ごみ箱へ入れられないので残します: ' + $path + ' → ' + $_.Exception.Message) }
+        } catch { Write-Log ('ごみ箱へ入れられないので残します: ' + $path + ' → ' + $_.Exception.Message); continue }
+        $gone[$t.Rel] = $true
+        if (-not (Test-Recycled $binDir $before $cur.FullName)) {
+            $script:BinStop = $true
+            Write-Log ('ごみ箱に入ったことを確認できません: ' + $path + ' (今回は、残りの削除をやめます)')
+            break
+        }
+        Write-Log ('ごみ箱へ(' + $KeepDays + '日経過): ' + $path)
     }
     foreach ($reason in $kept.Keys) { Write-Log ('ごみ箱へ入れられないので残しました: ' + $kept[$reason] + '件(' + $reason + ')') }
 
@@ -356,17 +499,17 @@ function Remove-Expired([string]$root, [string[]]$skipDirs) {
     if ($drop.Count -eq 0) { return }
     try {
         $keep = @($plan.Lines | Where-Object { -not $drop.ContainsKey($_.Split("`t")[0]) })
-        [System.IO.File]::WriteAllLines($plan.LogPath, [string[]]$keep, $Utf8)
-    } catch { Write-Log ('移した記録を書き直せませんでした: ' + $_.Exception.Message) }
+        Save-MoveLog $plan.LogPath ([string[]]$keep)
+    } catch { Write-Log ('移した記録を書き直せませんでした(元の記録は残ります): ' + $_.Exception.Message) }
 }
 
 # 消す対象を片づける移し先と、消してはいけない送るフォルダ
 function Get-CleanRoots {
     if ($ArchiveDir) {
-        if ([System.IO.Path]::IsPathRooted($ArchiveDir) -and (Test-Path -LiteralPath $ArchiveDir -PathType Container)) { return (Get-Item -LiteralPath $ArchiveDir).FullName }
+        if ([System.IO.Path]::IsPathRooted($ArchiveDir) -and (Test-Path -LiteralPath $ArchiveDir -PathType Container) -and -not (Test-LinkedPath $ArchiveDir '')) { return (Get-Item -LiteralPath $ArchiveDir).FullName }
         return
     }
-    $Sources | Where-Object { $_.Dir -and (Test-Path -LiteralPath (Join-Path $_.Dir $DoneName)) } | ForEach-Object { Join-Path $_.Dir $DoneName } | Select-Object -Unique
+    $Sources | Where-Object { $_.Dir -and (Test-Path -LiteralPath (Join-Path $_.Dir $DoneName)) -and -not (Test-LinkedPath (Join-Path $_.Dir $DoneName) '') } | ForEach-Object { Join-Path $_.Dir $DoneName } | Select-Object -Unique
 }
 function Get-SourceDirs {
     $Sources | Where-Object { $_.Dir -and (Test-Path -LiteralPath $_.Dir) } | ForEach-Object { (Get-Item -LiteralPath $_.Dir).FullName.TrimEnd('\', '/') }
@@ -379,7 +522,7 @@ if ($ListOnly) {
              '$KeepDays = ' + $KeepDays + ' / $CleanOldArchive = ' + $CleanOldArchive)
     $roots = @(Get-CleanRoots)
     if (-not ($KeepDays -gt 0)) { $out += '$KeepDays が 0 なので、消しません。'; $roots = @() }
-    elseif ($ArchiveDir -and $roots.Count -eq 0) { $out += '移し先($ArchiveDir)が見つかりません。' }
+    elseif ($ArchiveDir -and $roots.Count -eq 0) { $out += '移し先($ArchiveDir)が見つからないか、リンクです。' }
     $count = 0; $bytes = [long]0; $held = 0
     foreach ($root in $roots) {
         $plan = Get-CleanPlan $root @(Get-SourceDirs)
@@ -392,7 +535,7 @@ if ($ListOnly) {
             $out += $line
         }
         $out += ''
-        $out += '県ごとに残す、いちばん新しい1つ:'
+        $out += '県ごとに残す1つ(いちばん大きいCSVの半分以上の大きさの中で、いちばん新しいもの):'
         foreach ($county in ($plan.Newest.Keys | Sort-Object)) { $out += '  ' + $county + "`t" + $plan.Newest[$county] }
     }
     $out += ''
@@ -439,7 +582,7 @@ try {
     $root = Get-ArchiveRoot $src.Dir
     $left = @(Get-ChildItem -LiteralPath $src.Dir -Filter $src.Pattern -File |
         Where-Object { $_.Name -match $Accepted -and $sent.ContainsKey((Get-Key $_)) })
-    foreach ($f in $left) { Move-Sent $f $root }
+    foreach ($f in $left) { Move-Sent $f $root (Get-Key $f) '' }
 
     $limit = (Get-Date).AddMinutes(-$MinAgeMinutes)
     $targets = @(Get-ChildItem -LiteralPath $src.Dir -Filter $src.Pattern -File |
@@ -457,8 +600,17 @@ try {
         $stage = Join-Path $StageDir $safe
         $batch = Join-Path $StageDir 'put.batch'
         $ok = $false
+        $key = ''; $sentHash = ''
         try {
+            # 記録するのは、実際に送る中身のもの: コピーの前後で変わっていないことを確かめ、コピーの SHA256 を控える
+            $f.Refresh()
+            $key = Get-Key $f
             Copy-Item -LiteralPath $f.FullName -Destination $stage -Force
+            $now = Get-Item -LiteralPath $f.FullName -ErrorAction Stop
+            if ((Get-Key $now) -ne $key -or (Get-Item -LiteralPath $stage -ErrorAction Stop).Length -ne $f.Length) {
+                Write-Log ('送る準備の間に書き換わったので、次回送ります: ' + $f.Name); continue
+            }
+            $sentHash = Get-Sha $stage
             # sftp のバッチ: (1) ドット始まりの仮の名前で置く(VPS側は、ドット始まりのファイルを取り込まない)
             #               (2) 本名に変える  (3) 大きさを確かめるために一覧を出す。どれかが失敗すると、そこで止まって終了コードが0以外になる
             $lines = @(
@@ -487,14 +639,20 @@ try {
             Remove-Item -LiteralPath $batch -Force -ErrorAction SilentlyContinue
         }
         if ($ok) {
-            $rec = (Get-Key $f) + "`t" + $safe + "`r`n"
+            $rec = $key + "`t" + $safe + "`r`n"
+            # 名前・大きさ・更新日時が同じまま中身だけ変わっていたら、記録せず、次回もう一度送る
+            $rewritten = $false
+            try { $rewritten = (Get-Key (Get-Item -LiteralPath $f.FullName -ErrorAction Stop)) -eq $key -and (Get-Sha $f.FullName) -ne $sentHash } catch { }
             # 移すより先に「送信済み」を記録する(途中で止まっても二度送らない)。記録できなければ移さない
             $recorded = $false
-            try { [System.IO.File]::AppendAllText($SentFile, $rec, $Utf8); $recorded = $true }
-            catch { Write-Log ('送信の記録を書けませんでした: ' + $f.Name + ' → ' + $_.Exception.Message) }
+            if ($rewritten) { Write-Log ('送っている間に中身が変わったので、次回もう一度送ります: ' + $f.Name) }
+            else {
+                try { [System.IO.File]::AppendAllText($SentFile, $rec, $Utf8); $recorded = $true }
+                catch { Write-Log ('送信の記録を書けませんでした: ' + $f.Name + ' → ' + $_.Exception.Message) }
+            }
             $sentNow++; $consecutiveFail = 0
             Write-Log ('送信OK: ' + $f.Name + ' → ' + $src.Remote + '/' + $safe + ' (' + [math]::Round($f.Length / 1MB, 1) + ' MB)')
-            if ($recorded) { Move-Sent $f $root }
+            if ($recorded) { Move-Sent $f $root $key $sentHash }
         } else {
             $failNow++; $consecutiveFail++
             if ($consecutiveFail -ge 3) { Write-Log '3回続けて失敗したので、このフォルダは今回は終わります(次回やり直します)。'; break }
@@ -506,6 +664,7 @@ try {
     # 送って移したあとで、古くなった分をごみ箱へ入れる
     $LogFile = Join-Path $Sources[0].Dir '_送信ログ.txt'
     $skip = @(Get-SourceDirs)
+    $script:BinStop = $false
     foreach ($root in @(Get-CleanRoots)) { Remove-Expired $root $skip }
 } finally {
     if ($created) { $mutex.ReleaseMutex() }
