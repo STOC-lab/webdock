@@ -33,6 +33,8 @@ function Get-RecycleDir([string]$path) { return $env:FAKEBIN }
 function Send-ToRecycleBin([string]$path) {
     if ($env:BINMODE -eq 'fail') { throw 'bin fail' }
     if ($env:BINMODE -eq 'permanent') { [System.IO.File]::Delete($path); Add-Content -LiteralPath (Join-Path $env:FAKEBIN 'count') -Value '1'; return }
+    if ($env:BINMODE -eq 'permanent-error') { [System.IO.File]::Delete($path); throw 'error after delete' }
+    if ($env:BINMODE -eq 'crash') { [System.IO.File]::Delete($path); [Environment]::Exit(3) }
     if ($env:MUTATE_DELETE) { & /bin/sh -c $env:MUTATE_DELETE; $env:MUTATE_DELETE = '' }
     $id = [guid]::NewGuid().ToString('N') + '.csv'
     $bytes = New-Object System.IO.MemoryStream
@@ -41,6 +43,11 @@ function Send-ToRecycleBin([string]$path) {
     $b = [System.Text.Encoding]::Unicode.GetBytes($path + [char]0); $bytes.Write($b, 0, $b.Length)
     [System.IO.File]::WriteAllBytes((Join-Path $env:FAKEBIN ('$I' + $id)), $bytes.ToArray())
     [System.IO.File]::Move($path, (Join-Path $env:FAKEBIN ('$R' + $id)))
+}
+$originalMark = ${function:Write-StopMark}
+function Write-StopMark([string]$markPath, [string]$why, [string]$target) {
+    if ($env:MARKFAIL) { throw 'mark fail' }
+    & $originalMark $markPath $why $target
 }
 $originalAdd = ${function:Add-MoveRecord}
 function Add-MoveRecord([string]$root, [string]$record) {
@@ -66,7 +73,7 @@ function New-Case([string]$name, [string]$archive = '', [switch]$clean, [int]$ke
 }
 
 function Invoke-Case([string]$d, [string[]]$more = @(), [hashtable]$vars = @{}) {
-    $all = @{ PATH = "$d/bin" + [System.IO.Path]::PathSeparator + $env:PATH; ProgramData = "$d/pd"; USERPROFILE = "$d/home"; FAKE = "$d/remote"; FAKEBIN = "$d/trash"; FAILPAT = ''; MUTATE = ''; MUTATE_MOVE = ''; MUTATE_DELETE = ''; BINMODE = '' }
+    $all = @{ PATH = "$d/bin" + [System.IO.Path]::PathSeparator + $env:PATH; ProgramData = "$d/pd"; USERPROFILE = "$d/home"; FAKE = "$d/remote"; FAKEBIN = "$d/trash"; FAILPAT = ''; MUTATE = ''; MUTATE_MOVE = ''; MUTATE_DELETE = ''; BINMODE = ''; MARKFAIL = '' }
     foreach ($k in $vars.Keys) { $all[$k] = $vars[$k] }
     $old = @{}
     foreach ($k in $all.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $all[$k]) }
@@ -184,6 +191,8 @@ try {
     $null = Invoke-Case $d -more '-ListOnly'
     ok ((Get-Snapshot "$T/f") -eq $snap -and @(Get-Puts $d).Count -eq 0) '-ListOnly: 何も変えない'
     ok ([System.IO.File]::ReadAllText("$d/script/_削除対象の一覧.txt") -match '対象: 8件') '-ListOnly: 件数'
+    $header = @([System.IO.File]::ReadAllLines("$d/script/_削除対象の一覧.txt"))[0..2]
+    ok ($header[0] -match '^消す対象の一覧 \d{4}-.*何も消していません' -and $header[1] -match '^移し先: .+' -and $header[2] -match '^\$KeepDays = 30 / \$CleanOldArchive = True$') '-ListOnly: 見出しが1行ずつ'
     $null = Invoke-Case $d
     $expect = Join-Sorted '近畿地方/大阪府/gmp_rec31.csv', '近畿地方/大阪府/tabelog_rec.csv', '近畿地方/大阪府/gmp_pre_plus.csv', '近畿地方/大阪府/2026.9.27/gmp_date.csv', '近畿地方/京都府/gmp_a.csv', '北海道/gmp_h1.csv', '全国/建設/gmp_z.csv', '全国/美容院/gmp_z2.csv'
     ok ((Get-Gone $b) -eq $expect) ('削除: true ' + (Get-Gone $b))
@@ -203,6 +212,29 @@ try {
     ok ((Get-Gone $b) -eq '' -and $r -match 'ごみ箱へ入れられないので残します') 'ごみ箱: 失敗したら残る'
     $d = New-Archive 'i2' -clean; $b = Get-Files $A; $r = Invoke-Case $d -vars @{ BINMODE = 'permanent' }
     ok (@((Get-Gone $b) -split ' ').Count -eq 1 -and @(Get-Content "$d/trash/count").Count -eq 1 -and $r -match 'ごみ箱に入ったことを確認できません') ('ごみ箱: 入ったと確かめられなければ、1件でやめる ' + (Get-Gone $b))
+    # ---- 削除を止める印 ----
+    ok (-not (Has "$T/e/エリア" '_削除を停止中.txt')) '印: 全部確認できた回は残らない'
+    $A = "$T/i2/エリア"; $d = "$T/i2"; $mark = "$A/_削除を停止中.txt"; $left = @(Get-Files $A).Count
+    $text = if (Test-Path -LiteralPath $mark) { [System.IO.File]::ReadAllText($mark) } else { '' }
+    ok ($text -match '確認できません' -and $text -match 'このファイルを消すと再開します' -and $text -match '対象: .*\.csv' -and $text -match '日時: ') '印: 確認できないと残る'
+    $r = Invoke-Case $d
+    ok (@(Get-Files $A).Count -eq $left -and @([regex]::Matches($r, '削除は停止中です')).Count -eq 1) '印: 次の回は1件も消さない(ログは1行)'
+    $snap = Get-Snapshot $d; $null = Invoke-Case $d -more '-ListOnly'
+    ok ((Get-Snapshot $d) -eq $snap -and [System.IO.File]::ReadAllText("$d/script/_削除対象の一覧.txt") -match '削除は停止中') '印: -ListOnly は一覧に出すだけ'
+    New-Csv "$d/out/gmp_大阪府_1.csv"; $null = Invoke-Case $d
+    ok (@(Get-Puts $d).Count -eq 1 -and (Has $A '近畿地方/大阪府/gmp_大阪府_1.csv')) '印: 停止中も送信と移動は続ける'
+    Remove-Item -LiteralPath $mark; $left = @(Get-Files $A).Count; $null = Invoke-Case $d
+    ok (@(Get-Files $A).Count -lt $left -and -not (Test-Path -LiteralPath $mark)) '印: 消すと再開する'
+    $d = New-Archive 'm1' -clean; $b = Get-Files $A; $r = Invoke-Case $d -vars @{ MARKFAIL = '1' }
+    ok ((Get-Gone $b) -eq '' -and $r -match '印を書けないので') '印: 書けなければ消さない'
+    $d = New-Archive 'm2' -clean; $b = Get-Files $A; $null = Invoke-Case $d -vars @{ BINMODE = 'crash' }
+    ok ((Has $A '_削除を停止中.txt') -and @((Get-Gone $b) -split ' ').Count -eq 1) '印: 途中で落ちたら残る'
+    $left = @(Get-Files $A).Count; $null = Invoke-Case $d; ok (@(Get-Files $A).Count -eq $left) '印: 落ちたあとの回は消さない'
+    $d = New-Archive 'm3' -clean; $b = Get-Files $A; $null = Invoke-Case $d -vars @{ BINMODE = 'permanent-error' }
+    ok ((Has $A '_削除を停止中.txt') -and @((Get-Gone $b) -split ' ').Count -eq 1) '印: 失敗と出たのにファイルが無いときも止まる'
+    $d = New-Archive 'm4' -clean; $null = Invoke-Case $d -vars @{ BINMODE = 'fail' }
+    ok (-not (Has $A '_削除を停止中.txt')) '印: ファイルが残っている失敗では止めない'
+
     $d = New-Archive 'j' -clean -real; $b = Get-Files $A; $r = Invoke-Case $d
     ok ((Get-Gone $b) -eq '' -and $r -match '残し') 'ごみ箱: 本物の確認(Windows でない)では残る'
     $d = New-Case 'r' "$T/r/エリア" -clean; $A = "$T/r/エリア"

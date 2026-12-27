@@ -38,6 +38,7 @@ $Inv        = [System.Globalization.CultureInfo]::InvariantCulture
 $DoneName   = '送信済み'                                   # $ArchiveDir が空のときの移し先(送ったフォルダの下)
 $MoveLog    = '_移動の記録.txt'                            # 移し先の直下の記録。相対パス<TAB>大きさ<TAB>更新日時<TAB>移した日時
 $NoPref     = '県不明'
+$StopMark   = '_削除を停止中.txt'                        # 移し先の直下の印。これがあるあいだは何も消さない(消すと再開)
 
 # 県名(日本語)→ ローマ字。VPS側(src/inboxImport.js)の表と同じです。送る名前を英数字にしても、画面に県名が出ます
 $PrefJa = @('北海道','青森県','岩手県','宮城県','秋田県','山形県','福島県','茨城県','栃木県','群馬県','埼玉県','千葉県','東京都','神奈川県','新潟県','富山県','石川県','福井県','山梨県','長野県','岐阜県','静岡県','愛知県','三重県','滋賀県','京都府','大阪府','兵庫県','奈良県','和歌山県','鳥取県','島根県','岡山県','広島県','山口県','徳島県','香川県','愛媛県','高知県','福岡県','佐賀県','長崎県','熊本県','大分県','宮崎県','鹿児島県','沖縄県')
@@ -458,15 +459,51 @@ function Test-Recycled([string]$dir, [string[]]$before, [string]$original) {
     return $false
 }
 
+# 削除を止める印を書く。書けなければ例外
+function Write-StopMark([string]$markPath, [string]$why, [string]$target) {
+    $text = @(
+        'gmp-upload の削除を止めています。',
+        ('日時: ' + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $Inv)),
+        ('理由: ' + $why),
+        ('対象: ' + $target),
+        '',
+        'このファイルがあるあいだは、古いCSVを1件も消しません(送信と移動は続けます)。',
+        '上の「対象」がごみ箱にあるか確かめてから、このファイルを消すと再開します。'
+    )
+    [System.IO.File]::WriteAllLines($markPath, [string[]]$text, (New-Object System.Text.UTF8Encoding($true)))
+    if (-not (Test-Path -LiteralPath $markPath -PathType Leaf)) { throw '印のファイルができていません' }
+}
+
+# 全部確認できたので、印を消す(同期ソフトがつかんでいることがあるので、何回か試す)
+function Remove-StopMark([string]$markPath) {
+    for ($i = 1; $i -le 5; $i++) {
+        try { [System.IO.File]::Delete($markPath); return }
+        catch { if ($i -eq 5) { Write-Log ('削除を止める印を消せませんでした。手で消すまで削除は止まります: ' + $markPath) } else { Start-Sleep -Seconds 1 } }
+    }
+}
+
+# 残っている印(どれか1つでもあれば、全部の移し先で消さない)
+function Get-StopMarks([string[]]$roots) {
+    foreach ($root in $roots) {
+        $markPath = Join-Path $root $StopMark
+        if (Test-Path -LiteralPath $markPath) { $markPath }
+    }
+}
+
 # 消す対象を、ごみ箱へ入れる
+#   最初の1件を消す前に印を書き、全部確認できたら印を消す(確認できない・途中で落ちたときは印が残り、次の回から消さない)
 function Remove-Expired([string]$root, [string[]]$skipDirs) {
     if (-not ($KeepDays -gt 0) -or $script:BinStop) { return }
     $plan = Get-CleanPlan $root $skipDirs
     if (-not $plan) { return }
     $gone = @{}
     $kept = @{}
+    $markPath = Join-Path $root $StopMark
+    $marked = $false
+    $unconfirmed = $false
     foreach ($t in $plan.Targets) {
         $path = $t.File.FullName
+        $sending = $false
         try {
             # 消す直前にもう一度、一覧を作ったときと同じ通常のファイルか確かめる
             $cur = Get-Item -LiteralPath $path -Force -ErrorAction Stop
@@ -478,16 +515,33 @@ function Remove-Expired([string]$root, [string[]]$skipDirs) {
             if ($why) { $kept[$why] = 1 + $kept[$why]; continue }
             $binDir = Get-RecycleDir $path
             $before = @(Get-RecycleIndex $binDir)
+            if (-not $marked) {
+                try { Write-StopMark $markPath '削除の途中です(このまま残っていたら、途中で止まっています)' $path; $marked = $true }
+                catch {
+                    $script:BinStop = $true
+                    Write-Log ('削除を止める印を書けないので、何も消しません: ' + $markPath + ' → ' + $_.Exception.Message)
+                    break
+                }
+            }
+            $sending = $true
+            $unconfirmed = $true
             Send-ToRecycleBin $path
-        } catch { Write-Log ('ごみ箱へ入れられないので残します: ' + $path + ' → ' + $_.Exception.Message); continue }
+        } catch {
+            Write-Log ('ごみ箱へ入れられないので残します: ' + $path + ' → ' + $_.Exception.Message)
+            # 失敗と出ても、ファイルが無くなっていたら、下でごみ箱を確かめる
+            if (-not $sending -or (Test-Path -LiteralPath $path)) { $unconfirmed = $false; continue }
+        }
         $gone[$t.Rel] = $true
         if (-not (Test-Recycled $binDir $before $cur.FullName)) {
             $script:BinStop = $true
-            Write-Log ('ごみ箱に入ったことを確認できません: ' + $path + ' (今回は、残りの削除をやめます)')
+            Write-Log ('ごみ箱に入ったことを確認できません: ' + $path + ' (' + $StopMark + ' を消すまで、削除を止めます)')
+            try { Write-StopMark $markPath 'ごみ箱に入ったことを確認できません' $path } catch { Write-Log ('印の書き直しに失敗しました(先に書いた印は残ります): ' + $_.Exception.Message) }
             break
         }
+        $unconfirmed = $false
         Write-Log ('ごみ箱へ(' + $KeepDays + '日経過): ' + $path)
     }
+    if ($marked -and -not $unconfirmed) { Remove-StopMark $markPath }
     foreach ($reason in $kept.Keys) { Write-Log ('ごみ箱へ入れられないので残しました: ' + $kept[$reason] + '件(' + $reason + ')') }
 
     # もう無いファイルの記録は外す
@@ -517,13 +571,14 @@ function Get-SourceDirs {
 
 # -ListOnly: 何も送らず・移さず・消さず、今消す対象を画面とスクリプトのフォルダのテキストに出す
 if ($ListOnly) {
-    $out = @('消す対象の一覧 ' + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $Inv) + ' (この一覧を出しただけで、何も消していません)',
-             '移し先: ' + $(if ($ArchiveDir) { $ArchiveDir } else { '各送るフォルダの「' + $DoneName + '」' }),
-             '$KeepDays = ' + $KeepDays + ' / $CleanOldArchive = ' + $CleanOldArchive)
+    $out = @(('消す対象の一覧 ' + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $Inv) + ' (この一覧を出しただけで、何も消していません)'),
+             ('移し先: ' + $(if ($ArchiveDir) { $ArchiveDir } else { '各送るフォルダの「' + $DoneName + '」' })),
+             ('$KeepDays = ' + $KeepDays + ' / $CleanOldArchive = ' + $CleanOldArchive))
     $roots = @(Get-CleanRoots)
     if (-not ($KeepDays -gt 0)) { $out += '$KeepDays が 0 なので、消しません。'; $roots = @() }
     elseif ($ArchiveDir -and $roots.Count -eq 0) { $out += '移し先($ArchiveDir)が見つからないか、リンクです。' }
     $count = 0; $bytes = [long]0; $held = 0
+    foreach ($markPath in @(Get-StopMarks $roots)) { $out += '※削除は停止中です。次のファイルを消すまで、下の対象は消しません: ' + $markPath }
     foreach ($root in $roots) {
         $plan = Get-CleanPlan $root @(Get-SourceDirs)
         if (-not $plan) { continue }
@@ -664,8 +719,11 @@ try {
     # 送って移したあとで、古くなった分をごみ箱へ入れる
     $LogFile = Join-Path $Sources[0].Dir '_送信ログ.txt'
     $skip = @(Get-SourceDirs)
-    $script:BinStop = $false
-    foreach ($root in @(Get-CleanRoots)) { Remove-Expired $root $skip }
+    $roots = @(Get-CleanRoots)
+    $marks = @(Get-StopMarks $roots)
+    $script:BinStop = $marks.Count -gt 0
+    if ($script:BinStop -and $KeepDays -gt 0) { Write-Log ('削除は停止中です(このファイルを消すと再開します): ' + ($marks -join ' / ')) }
+    foreach ($root in $roots) { Remove-Expired $root $skip }
 } finally {
     if ($created) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

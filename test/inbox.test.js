@@ -125,7 +125,7 @@ const ent = (pc, name, ageMin, size = 100) => ({ pc, name, size, mtimeMs: NOW.ge
   ok(/-not \(\$KeepDays -gt 0\) -or \$script:BinStop\) \{ return \}/.test(psCode) && /\$f\.Length -eq \$p\[1\]/.test(psCode) && /\$since -gt \$expire/.test(psCode), 'PC側: 0なら消さない・記録と同じ大きさ・日数で判断');
   ok(!/Remove-Item[^\r\n]*-Recurse|-File -Recurse|-Recurse -File/.test(psCode), 'PC側: フォルダごと消さない・下の階層を拾わない');
   ok(/^\$CleanOldArchive\s+= \$false\s+#/m.test(box) && /\$old = \$CleanOldArchive -and \$ArchiveDir/.test(psCode), 'PC側: 前からあるCSVは、既定では消さない・$ArchiveDir が空なら効かない');
-  ok(/RecycleOption\]::SendToRecycleBin/.test(psCode) && !/RecycleOption\]::DeletePermanently/.test(psCode) && (psCode.match(/File\]::Delete\(/g) || []).length === 1, 'PC側: 古い分はごみ箱へ(File.Delete は移すときの元ファイルだけ)');
+  ok(/RecycleOption\]::SendToRecycleBin/.test(psCode) && !/RecycleOption\]::DeletePermanently/.test(psCode) && (psCode.match(/File\]::Delete\([^)]*\)/g) || []).join(' ') === 'File]::Delete($source) File]::Delete($markPath)', 'PC側: 古い分はごみ箱へ(File.Delete は移すときの元ファイルと停止の印だけ)');
   ok(psCode.indexOf('Add-MoveRecord $root (') > 0 && psCode.indexOf('Add-MoveRecord $root (') < psCode.indexOf('[System.IO.File]::Delete($source)'), 'PC側: 移した記録を書いてから元を消す');
   ok(/param\(\[switch\]\$ListOnly\)/.test(psCode) && /'Junction' -or \$i\.LinkType -eq 'SymbolicLink'/.test(psCode), 'PC側: -ListOnly がある・リンクの先はたどらない');
   // cron のひな形
