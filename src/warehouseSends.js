@@ -15,6 +15,7 @@ const SENDS = 'stoc_master.webdock_sends';
 const BATCHES = 'stoc_master.webdock_send_batches';
 const PAGES = 'stoc_master.webdock_pages';
 const SHOPS = 'stoc_master.shops';
+const OMISENI = 'stoc_master.omiseni_listing_requests';
 
 /** 直接送信の対象外(営業管理経由に限定する県) */
 const DIRECT_EXCLUDED_PREFECTURES = ['兵庫県', '岡山県', '徳島県', '香川県', '愛媛県', '高知県'];
@@ -166,6 +167,71 @@ async function fetchWarehouseShops(pool, ids) {
   return map;
 }
 
+/* ---------- 同じ問い合わせフォーム・お店発見伝の除外 ---------- */
+
+/** 行を読む。表がなく tolerateMissing のときは警告して空。それ以外の読み取りエラーは例外(二重送信・配信停止の除外を黙って飛ばさない) */
+async function readRows(pool, sql, params, { what, tolerateMissing, warn }) {
+  try { return (await pool.query(sql, params))[0]; } catch (e) {
+    if (isNoTable(e) && tolerateMissing) {
+      (warn || ((m) => console.error(m)))(`警告: ${what}を読めない(表がない)ため、同じ問い合わせフォームの除外の一部をスキップします。sql/warehouse_migrate_010.sql を適用してください。`);
+      return [];
+    }
+    throw readError(what, e, isNoTable(e) ? MIGRATE_NOTE : '二重送信を防ぐため処理を中止しました。');
+  }
+}
+
+/**
+ * N日以内に送った(pending・success)送信先フォームのキー(webdock_sends.form_url_key = formUrlKey)の集合。
+ * tolerateMissing は営業管理経由の送信用(移行010が未適用なら警告して空)。
+ */
+async function loadWarehouseSentFormKeys(pool, days, { tolerateMissing = false, warn } = {}) {
+  assertDays(days);
+  const rows = await readRows(pool,
+    `SELECT DISTINCT form_url_key AS k FROM ${SENDS} WHERE send_status IN (${COUNTED_SEND_STATUS.map((s) => `'${s}'`).join(',')}) AND created_at >= NOW() - INTERVAL ? DAY`,
+    [days], { what: '倉庫の送信履歴(webdock_sends)', tolerateMissing, warn });
+  return new Set(rows.map((r) => String(r.k || '')).filter(Boolean));
+}
+
+/**
+ * 専用ページで配信停止した店が使っていたフォームのキーの集合。期間は問わない。
+ * その店へ送った送信履歴の form_url_key(送信の状態は問わない)と、その店の今の shops.form_url の両方から集める。shops は主キーで引く。
+ */
+async function loadOptOutFormKeys(pool, { tolerateMissing = false, warn } = {}) {
+  const sent = await readRows(pool,
+    `SELECT DISTINCT w.form_url_key AS k FROM ${PAGES} p JOIN ${SENDS} w ON w.shop_id = p.shop_id WHERE p.opt_out_at IS NOT NULL`,
+    [], { what: '配信停止の記録と送信履歴(webdock_pages・webdock_sends)', tolerateMissing, warn });
+  const forms = await readRows(pool,
+    `SELECT DISTINCT s.form_url AS u FROM ${PAGES} p JOIN ${SHOPS} s ON s.id = p.shop_id WHERE p.opt_out_at IS NOT NULL AND s.form_url IS NOT NULL AND s.form_url <> ''`,
+    [], { what: '配信停止の記録(webdock_pages)と店のフォーム', tolerateMissing, warn });
+  return new Set([
+    ...sent.map((r) => String(r.k || '')),
+    ...forms.map((r) => String(r.u || '').trim()).filter(Boolean).map(formUrlKey),
+  ].filter(Boolean));
+}
+
+const OMISENI_PROBE = `SELECT shop_id FROM ${OMISENI} WHERE 1 = 0`;
+function omiseniAccessMessage(cause, env = process.env) {
+  return `お店発見伝に登録済みの店を除くために ${OMISENI} を読む必要がありますが、倉庫DBユーザーに権限がありません(${cause})。\n`
+    + '処理を中止しました。root で次を実行してください:\n' + `GRANT SELECT ON ${OMISENI} TO ${grantee(env)};`;
+}
+
+/**
+ * お店発見伝の無料掲載に申し込み済みの店(shop_id が判定できている申込)の倉庫の店IDの集合。期間は問わない。
+ * 表がない(sql/warehouse_migrate_015.sql が未適用)ときだけ警告して空。それ以外の読み取りエラー(権限不足を含む)は例外。
+ */
+async function loadOmiseniShopSet(pool, { warn, env = process.env } = {}) {
+  let rows;
+  try { [rows] = await pool.query(`SELECT DISTINCT shop_id FROM ${OMISENI} WHERE shop_id IS NOT NULL`); } catch (e) {
+    if (isNoTable(e)) {
+      (warn || ((m) => console.error(m)))('警告: お店発見伝の申込の表(omiseni_listing_requests)がないため、「お店発見伝に登録済み」の除外はスキップします。sql/warehouse_migrate_015.sql を適用してください。');
+      return new Set();
+    }
+    if (S.isPermissionError(e)) throw Object.assign(new Error(omiseniAccessMessage(e.message, env)), { stocCheck: true });
+    throw readError('お店発見伝の申込(omiseni_listing_requests)', e, '処理を中止しました。');
+  }
+  return new Set(rows.map((r) => Number(r.shop_id)).filter((n) => n > 0));
+}
+
 /* ---------- 書き込み(倉庫だけ) ---------- */
 
 /**
@@ -205,11 +271,15 @@ async function createBatch(pool, opts) {
 
 /* ---------- 権限の事前確認 ---------- */
 
-function grantStatements(env = process.env) {
+/** GRANT の相手('ユーザー'@'ホスト') */
+function grantee(env = process.env) {
   const user = env.WH_DB_USER || 'stoc_wh';
   const host = env.WH_DB_HOST;
   const h = !host || host === '127.0.0.1' || host === '::1' ? 'localhost' : host;
-  const to = `'${user}'@'${h}'`;
+  return `'${user}'@'${h}'`;
+}
+function grantStatements(env = process.env) {
+  const to = grantee(env);
   return [
     `GRANT SELECT, INSERT, UPDATE ON ${SENDS} TO ${to};`,
     `GRANT SELECT, INSERT, UPDATE ON ${BATCHES} TO ${to};`,
@@ -227,16 +297,17 @@ function accessMessage(cause, env = process.env) {
  *  - 営業管理(stoc_sales): 読み取り(SELECT)だけ。stores・sales_logs・inquiry_export_items/batches
  *  - 倉庫: webdock_sends・webdock_send_batches への書き込み、専用ページ(webdock_pages)への書き込み。dryRun=true(倉庫に何も書かない試し)なら読み取りだけ
  * 足りなければ例外(stocCheck: true)。
+ * omiseni=true(送信リストだけ作る・件数確認): お店発見伝の申込の表も読めるか確認する。表がないのはここでは通す(読み出し側が警告する)。
  */
-async function checkDirectAccess(pool, { env = process.env, dryRun = false, checkPages } = {}) {
+async function checkDirectAccess(pool, { env = process.env, dryRun = false, checkPages, omiseni = false } = {}) {
   const db = S.stocDbName(env);
   const probes = [
     `SELECT id, name, status FROM ${db}.stores WHERE 1 = 0`,
     `SELECT store_id FROM ${db}.sales_logs WHERE 1 = 0`,
     `SELECT store_id FROM ${db}.inquiry_export_items WHERE 1 = 0`,
     `SELECT id FROM ${db}.inquiry_export_batches WHERE 1 = 0`,
-    `SELECT id, stoc_store_id FROM ${SHOPS} WHERE 1 = 0`,
-    `SELECT shop_id, send_status, created_at FROM ${SENDS} WHERE 1 = 0`,
+    `SELECT id, stoc_store_id, form_url FROM ${SHOPS} WHERE 1 = 0`,
+    `SELECT shop_id, send_status, created_at, form_url_key FROM ${SENDS} WHERE 1 = 0`,
     `SELECT shop_id, opt_out_at FROM ${PAGES} WHERE 1 = 0`,
   ];
   if (!dryRun) {
@@ -252,6 +323,12 @@ async function checkDirectAccess(pool, { env = process.env, dryRun = false, chec
       throw Object.assign(new Error(`倉庫から直接送るための確認に失敗しました: ${e.message}\n(${sql.slice(0, 80)}…)`), { stocCheck: true });
     }
   }
+  if (omiseni) {
+    try { await pool.query(OMISENI_PROBE); } catch (e) {
+      if (S.isPermissionError(e)) throw Object.assign(new Error(omiseniAccessMessage(e.message, env)), { stocCheck: true });
+      if (!isNoTable(e)) throw Object.assign(new Error(`倉庫から直接送るための確認に失敗しました: ${e.message}\n(${OMISENI_PROBE})`), { stocCheck: true });
+    }
+  }
   // 専用ページ(倉庫側だけ。営業管理への書き込み権限は要らない)
   if (!dryRun && checkPages) await checkPages(pool);
 }
@@ -260,5 +337,6 @@ module.exports = {
   SENDS, BATCHES, DIRECT_EXCLUDED_PREFECTURES, DEFAULT_MIN_DAYS_WH, COUNTED_SEND_STATUS, FAILED_SEND_STATUS, ONLY_FAILED_FILTER, WH_BATCH_CODE_RE,
   directPrefectureError, assertDays, newBatchCode, normalizeFormUrl, formUrlKey,
   loadWarehouseResendShopSet, loadOptOutShopSet, loadWarehouseResendStocSet, loadWarehouseOptOutStocSet, loadWarehouseFailedShopSet, loadWarehouseFailedStocSet, fetchWarehouseShops,
+  loadWarehouseSentFormKeys, loadOptOutFormKeys, loadOmiseniShopSet,
   createBatch, grantStatements, checkDirectAccess,
 };

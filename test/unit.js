@@ -252,6 +252,11 @@ allowed.forEach(ip => ok(isBlockedIp(ip)===false, 'should allow '+ip));
   process.stdout.write(nr.stdout || '');
   ok(nr.status === 0, 'nightrulescount.test.js が通る');
 
+  // ---- 同じ問い合わせフォーム・お店発見伝に登録済みの店の除外。別ファイルのテストを子プロセスで走らせる ----
+  const dd = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'dedupe.test.js')], { encoding: 'utf8' });
+  process.stdout.write(dd.stdout || '');
+  ok(dd.status === 0, 'dedupe.test.js が通る');
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })();
