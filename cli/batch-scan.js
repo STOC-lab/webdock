@@ -536,7 +536,7 @@ async function main() {
     try {
       if (a.direct) {
         // 倉庫から直接: 営業管理は読み取りだけ。倉庫の送信履歴・専用ページへの書き込みを確認する(--dry-run は倉庫にも書かないので読み取りだけ)
-        await require('../src/warehouseSends').checkDirectAccess(stocPool, { dryRun: !!a.dryRun, checkPages: a.noScan ? undefined : require('../src/pages').checkWarehousePageAccess });
+        await require('../src/warehouseSends').checkDirectAccess(stocPool, { dryRun: !!a.dryRun, omiseni: !!a.noScan, checkPages: a.noScan ? undefined : require('../src/pages').checkWarehousePageAccess });
       } else {
         await require('../src/stocBatch').checkStocAccess(stocPool, { readOnly: !!a.dryRunStoc });
         // 専用ページ版: ページの表と、STOCの見込み客・閲覧への書き込み権限も、診断の前に確認する(試しのときはページを作らないので確認しない)
@@ -588,8 +588,16 @@ async function main() {
         optOutSet: await require('../src/pages').loadOptOutSet(stocPool),
       });
       Object.assign(preExcluded, mx.counts);
+      // 同じ問い合わせフォーム(配信停止・N日以内に送信済み)と、送信リストだけのときは「お店発見伝に登録済み」を外す(再送用でも同じ)。
+      // 店IDでの今までの除外の件数が変わらないよう、そのあと・上限の前にかける
+      const last = EX.applyPreScanExclusions(mx.rows, {
+        omiseniShopSet: a.noScan ? await WS.loadOmiseniShopSet(stocPool) : undefined,
+        optOutFormKeys: await WS.loadOptOutFormKeys(stocPool),
+        sentFormKeys: await WS.loadWarehouseSentFormKeys(stocPool, days),
+      });
+      Object.assign(preExcluded, last.counts);
       // 診断なし(--no-scan)の上限は、画像認証などで送れない店を外したあと(src/listOnly.js)で数えるので、ここでは切らない
-      rows = (a.limit > 0 && !a.noScan) ? mx.rows.slice(0, a.limit) : mx.rows;
+      rows = (a.limit > 0 && !a.noScan) ? last.rows.slice(0, a.limit) : last.rows;
       directInfo = { matchedByShop: mx.matchedByShop, reviewRows: mx.review, days };
     } else {
       if (stocPool) {
@@ -598,9 +606,13 @@ async function main() {
         // 営業管理経由でも、倉庫から直接送った店(N日以内。既定30日)と、倉庫の専用ページで配信停止した店を外す(二重送信の防止)。
         // 倉庫の店ID(shop_id)から shops.stoc_store_id に引き直した営業管理の店IDで外す。移行010が未適用(表がない)なら警告してスキップ
         const WS = require('../src/warehouseSends');
-        ctx.whResendStocSet = await WS.loadWarehouseResendStocSet(stocPool, a.minDaysSinceSentWh === undefined ? WS.DEFAULT_MIN_DAYS_WH : a.minDaysSinceSentWh);
+        const days = a.minDaysSinceSentWh === undefined ? WS.DEFAULT_MIN_DAYS_WH : a.minDaysSinceSentWh;
+        ctx.whResendStocSet = await WS.loadWarehouseResendStocSet(stocPool, days);
         ctx.whOptOutStocSet = await WS.loadWarehouseOptOutStocSet(stocPool);
         ctx.whFailedStocSet = await WS.loadWarehouseFailedStocSet(stocPool); // 前に送れなかった店(営業管理の店ID)も外す
+        // 倉庫から直接送った・配信停止した店と同じ問い合わせフォームも外す(送信先URLのある行だけ)
+        ctx.optOutFormKeys = await WS.loadOptOutFormKeys(stocPool, { tolerateMissing: true });
+        ctx.sentFormKeys = await WS.loadWarehouseSentFormKeys(stocPool, days, { tolerateMissing: true });
       }
       const sel = selectForScan(loaded.rows, ctx, a.limit);
       rows = sel.rows;

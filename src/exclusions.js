@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { siteHostOf } = require('./siteHost');
+const { formUrlKey } = require('./warehouseSends');
 
 const CHAIN_MIN = 3;
 const REASON = {
@@ -29,6 +30,11 @@ const REASON = {
   matchedResend: '営業管理と一致した店がWEBドック送信済み・送信予定',
   matchedOptOut: '営業管理と一致した店が配信不要の申し出',
   freedial: 'フリーダイヤルのみ一致(要確認・送らない)',
+  // 同じ問い合わせフォームを使う別の店(店IDが違っても、フォームには同じ相手がいる)
+  whOptOutForm: '配信停止した店と同じ問い合わせフォーム',
+  whSentForm: '同じ問い合わせフォームへ送信済み(日数以内)',
+  // 送信リストだけ作る・件数確認のとき: お店発見伝の無料掲載に申し込み済みの店
+  omiseni: 'お店発見伝に登録済み',
   // 営業管理経由の送信: 倉庫から直接送った店・倉庫で配信停止した店を外す(二重送信の防止)
   whResendStoc: '倉庫から直接送信済み(日数以内)',
   whOptOutStoc: '倉庫の専用ページで配信停止',
@@ -114,9 +120,12 @@ async function loadChainHosts(pool, candidateHosts, { columnExists, warn = (m) =
 /**
  * 行(url, stocStoreId, store_id を持つ)から除外対象を外す。理由の判定順:
  *   [倉庫から直接] 倉庫の送信履歴 → 倉庫の配信停止(どちらも倉庫の店ID store_id で見る)
- *   → 送信済み → 配信不要の申し出(営業管理の店ID) → [営業管理経由] 倉庫から直接送信済み → 倉庫で配信停止(営業管理の店IDに引き直した集合) → 除外ドメイン指定 → チェーン。
+ *   → 送信済み → 配信不要の申し出(営業管理の店ID) → [営業管理経由] 倉庫から直接送信済み → 倉庫で配信停止(営業管理の店IDに引き直した集合) → 除外ドメイン指定 → チェーン
+ *   → [送信リストだけ] お店発見伝に登録済み → 配信停止した店と同じフォーム → 同じフォームへ送信済み。
+ *   最後の3つは、今までの理由の件数が変わらないように最後に見る。倉庫から直接のときは、営業管理の店との照合(applyMatchExclusions)のあとに、この3つだけの ctx でもう一度呼ぶ。
  * ctx: { chainReason?:string(チェーンの理由の表示名。省略時 REASON.chain), resendSet?:Set<number>, optOutSet?:Set<number>(専用ページで「今後の案内は不要」), excludeList?:string[], chainHosts?:Set<string>,
  *        whResendShopSet?, whOptOutShopSet?:Set<number>(倉庫の店ID), whResendStocSet?, whOptOutStocSet?:Set<number>(営業管理の店ID。PR-3),
+ *        omiseniShopSet?:Set<number>(倉庫の店ID), optOutFormKeys?, sentFormKeys?:Set<string>(送信先URL row.formUrl の formUrlKey)
  *        whFailedShopSet?(前に送れなかった店の倉庫の店ID。外す) / whFailedStocSet?(同じ店の営業管理の店ID。外す) / onlyFailedShopSet?(再送用: この集合の店だけ残す。--direct のみ) }
  * 戻り: { rows, counts:{理由:件数} }(件数0の理由は含めない)
  */
@@ -140,6 +149,10 @@ function applyPreScanExclusions(rows, ctx = {}) {
     const host = siteHostOf(r.url);
     if (host && ctx.excludeList && matchesExcludeList(host, ctx.excludeList)) { bump(REASON.listed); continue; }
     if (host && ctx.chainHosts && ctx.chainHosts.has(host)) { bump(ctx.chainReason || REASON.chain); continue; }
+    if (ctx.omiseniShopSet && shopId && ctx.omiseniShopSet.has(shopId)) { bump(REASON.omiseni); continue; }
+    const formKey = (ctx.optOutFormKeys || ctx.sentFormKeys) && String(r.formUrl || '').trim() ? formUrlKey(r.formUrl) : '';
+    if (formKey && ctx.optOutFormKeys && ctx.optOutFormKeys.has(formKey)) { bump(REASON.whOptOutForm); continue; }
+    if (formKey && ctx.sentFormKeys && ctx.sentFormKeys.has(formKey)) { bump(REASON.whSentForm); continue; }
     kept.push(r);
   }
   return { rows: kept, counts };

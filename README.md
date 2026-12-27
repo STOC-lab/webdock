@@ -244,6 +244,11 @@ node cli/batch-scan.js --source warehouse --prefecture 兵庫県 --main-category
 - **倉庫から直接送る(`--direct`。営業管理に入れない)**: `node cli/batch-scan.js --source warehouse --template b2b --single-out <dir> --direct --prefecture 大阪府,京都府 [--min-days-since-sent-wh 60] [--dry-run] [--limit N]`(管理画面の「診断して文面も作る」→ 送り方「倉庫から直接」でも同じ)。専用ページ付き(`origin=warehouse`)。バッチコードは `whd_YYYYMMDD_HHmmss_xxxx`、送ったことは倉庫の `webdock_sends` / `webdock_send_batches` だけに `pending` で記録し、**営業管理(stoc_sales)には書き込まない**(読むだけ)。事前に `sql/warehouse_migrate_010.sql` を適用。`--dry-run` は倉庫にも何も書かない試し。計画は `docs/plan-wh-direct.md`。
   - **対象外の県**: 兵庫・岡山・徳島・香川・愛媛・高知は営業管理経由に限る(管理画面では選べず、CLI では診断前にエラー)。
   - **診断前の除外の順**: 営業お断り・閉業 → クレーム(営業管理と紐付いた店)→ 倉庫の送信履歴で N 日以内(既定60日。`pending` も送信済みに数える)→ 倉庫の専用ページで配信停止 → 除外ドメイン・チェーン → 営業管理の店と照合して、失注・契約・クレーム・WEBドック送信済み・配信不要の店(照合は電話・店名+住所・倉庫の行の営業管理の店ID)→ フリーダイヤル・ナビダイヤルだけで一致した店は「要確認」として送らず、`要確認_freedial.csv` に出す。理由ごとの件数は `まとめ.txt` に出る。
+  - **同じ問い合わせフォーム・お店発見伝の除外**(理由と件数は `まとめ.txt` と `result.json` の `preExcluded`。上の今までの除外のあと・`--limit` の前にかける。再送用 `--only-failed` でも効く):
+    - 「同じ問い合わせフォームへ送信済み(日数以内)」: N日以内(`--min-days-since-sent-wh`)に `pending`・`success` で送ったフォーム(`webdock_sends.form_url_key`)と、送信先URLが同じ店。違う店IDでも外す。末尾の `/`・ホスト名の大文字小文字の違いは同じとみなす(`http`/`https` や `www.` の有無は別のフォーム扱い)。
+    - 「配信停止した店と同じ問い合わせフォーム」: 専用ページで配信停止した店へ送ったフォームと、その店の `shops.form_url`。期間は問わない。
+    - 「お店発見伝に登録済み」: `omiseni_listing_requests` に `shop_id` がある店。期間は問わない。**送信リストだけ作る・件数確認だけ**(診断つきの送信では外さない)。表がない(移行015が未適用)ときは警告して続ける。倉庫DBユーザーに `stoc_master.omiseni_listing_requests` の SELECT が必要(`stoc_master.*` の権限があれば追加は不要)。
+    - フォームの2つは、営業管理経由の送信でも、行に送信先URLがあれば効く。
   - テストは `npm run test:direct`(偽の接続。営業管理への書き込みSQLが出ないことも確かめる)。送信結果の取り込みは今後の機能。
   - **営業管理経由の送信でも二重送信を防ぐ**: 営業管理経由(`--single-out`)の診断前の除外に、倉庫から直接送った店(`webdock_sends` の `shop_id` → `shops.stoc_store_id` が一致する店。N日以内・既定60日・`--min-days-since-sent-wh` で変更)と、倉庫の専用ページで配信停止した店(`webdock_pages.opt_out_at`)を追加。除外が増えるだけの変更で、理由と件数は `まとめ.txt` に出る(0件なら今までと同じ出力)。移行010が未適用(表がない)ときは警告してこの除外だけ飛ばす。PR-2 と同じ日に本番へ出すこと(PR-2 だけだと、直接送った店が後で営業管理経由でもう一度送られるおそれがある)。
 
