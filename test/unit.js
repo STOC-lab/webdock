@@ -232,6 +232,11 @@ allowed.forEach(ip => ok(isBlockedIp(ip)===false, 'should allow '+ip));
   process.stdout.write(ib.stdout || '');
   ok(ib.status === 0, 'inbox.test.js が通る');
 
+  // ---- PC側の gmp-upload.ps1 を pwsh で実際に動かす(pwsh が無ければスキップ)。別ファイルのテストを子プロセスで走らせる ----
+  const gu = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'gmp-upload.pwsh.test.js')], { encoding: 'utf8' });
+  process.stdout.write(gu.stdout || '');
+  ok(gu.status === 0, 'gmp-upload.pwsh.test.js が通る');
+
   // ---- gmpup(SFTP専用ユーザー)の設置スクリプト。root で useradd があるときだけ動く(なければスキップ)。別ファイルのテストを子プロセスで走らせる ----
   const su = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'setup-inbox.test.js')], { encoding: 'utf8' });
   process.stdout.write(su.stdout || '');

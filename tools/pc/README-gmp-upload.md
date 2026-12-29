@@ -2,7 +2,8 @@
 
 gmp.exe が作った `gmp_<県>_<日時>.csv` を、30分ごとに自動で VPS の受け取りフォルダへ送ります。VPS 側が15分ごとに、1ファイルずつ倉庫へ取り込みます(取り込み結果は管理画面「取り込み」の下の「自動取り込みの記録」に出ます)。
 
-- 元のファイルは**動かしません**(移動・削除しません)。別の場所へ保存し直して使っていても大丈夫です。
+- 送れた CSV は、**県ごとのフォルダへ移します**(移し先は `$ArchiveDir`。空なら、送ったフォルダの下の `送信済み\<県名>\`)。
+- このスクリプトが移してから **30日** たった CSV は **Windows のごみ箱へ入れます**。前から保存してある CSV は、`$CleanOldArchive = $true` にしたときだけ対象です(詳しくは下の「送ったあとのファイル」)。
 - 送るのは、最終更新から15分以上たった `gmp_*.csv` だけ(gmp が書き込み中のファイルは送りません)。
 - 送ったファイルは `_送信済み.txt` に記録して、二度送りません。失敗したら次回(30分後)にやり直します。
 - 日本語のファイル名は、送るときだけ英数字にします(`gmp_大阪府_20261217-135015.csv` → `gmp_osaka_20261217-135015.csv`)。県名は CSV の住所から取り込まれるので、取り込みには影響しません。管理画面には県名で出ます。
@@ -10,6 +11,70 @@ gmp.exe が作った `gmp_<県>_<日時>.csv` を、30分ごとに自動で VPS 
 食べログの `tb_csv_<日時>.csv`・ホットペッパービューティーの `美容サロン一覧_<日時>.csv` も、同じしくみで送れます(手順5の「複数のフォルダを送るとき」)。VPS では掲載の表に取り込みます(倉庫の店との名寄せは、まだしていません)。
 
 PC の名前は `note`(自宅ノートPC)・`stoc`(会社PC)・`toc`(TOC回線のPC)のどれかを使います。VPS の受け取りフォルダは、この3つと、取り込み元で分けたいとき用の `tabelog`・`hpb` です(どのフォルダに置いても、取り込み方はファイル名の先頭 `gmp_` / `tabelog_`(`tb_csv_`)/ `hpb_`(`美容サロン一覧_`)で決まります)。食べログ・HPB を初めて使うときは、手順0をもう一度実行してフォルダを作ってください。
+
+## 送ったあとのファイル
+
+### 移し先(`$ArchiveDir`)
+
+- `$ArchiveDir = ''`(初期値)のとき: 送ったフォルダの下の `送信済み\<県名>\`(例 `C:\gmp\out\送信済み\兵庫県\`)。
+- フォルダを指定したとき: その中の `<地方>\<県名>\`。例:
+
+```powershell
+$ArchiveDir    = 'C:\Users\kit03\OneDrive\Desktop\GMAP\エリア'
+```
+
+  - 地方は `東北地方`・`関東地方`・`中部地方`・`近畿地方`・`中国地方`・`四国地方`・`九州地方`(三重県は近畿、沖縄県は九州。山梨・長野・新潟・富山・石川・福井・岐阜・静岡・愛知は中部)。
+  - **北海道だけは `北海道\` の直下**です。
+  - `茨城県` のフォルダが無く `茨木県` があるときは、`茨木県` に入れます(名前は変えません)。
+  - 県のフォルダが無ければ作ります。`全国` のフォルダは使いません。
+  - 指定したフォルダそのものが見つからないとき(ドライブが無いなど)は、作らず、移動も削除もせずログに書きます。送信は続けます。
+
+### 移し方
+
+- 県はファイル名(`gmp_大阪府_…`・`gmp_osaka_…`)から決めます。名前に無いとき(1県だけ取ったときの `gmp_<日時>.csv`、`tb_csv_…`、`美容サロン一覧_…`)は CSV の住所のいちばん多い県。分からなければ `県不明` に入ります。
+- 前に送って元のフォルダに残っている CSV(`_送信済み.txt` に載っているもの)も、次に動いたときに移します。送り直しはしません。
+- 移し先に同じ名前があれば、上書きせず `_2`・`_3` を付けます。
+- コピーして中身が同じことを確かめてから、元を消します。送ったあとに書き換わった CSV は移さず、次の回に新しいファイルとして送ります。移し先や途中の地方・県のフォルダがリンク(ジャンクション・シンボリックリンク)のときは、移しも消しもしません。Excel などで開いていて移せないときは、そのままにして、次の回(30分後)にまた移します。
+
+### 消し方
+
+「消す」は、**Windows のごみ箱へ入れる**ことです。
+
+| 対象 | 日数の数え方 |
+| --- | --- |
+| このスクリプトが移した記録(移し先の直下の `_移動の記録.txt`)がある CSV | **移した日**から `$KeepDays` 日 |
+| 前から保存してある `gmp_*.csv`(`$CleanOldArchive = $true` で、`$ArchiveDir` を書いたときだけ) | ファイルの**更新日**から `$KeepDays` 日 |
+
+- `$CleanOldArchive = $false`(初期値)のときは、記録の無いファイルは消しません。
+- `$true` にすると、`$ArchiveDir` の下の、日付のフォルダや `全国\{建設,美容院,病院}` の中の `gmp_*.csv` も対象です。ほかの名前・拡張子のファイル、フォルダ、`$ArchiveDir` の外、ショートカットのような「リンクのフォルダ(ジャンクション・シンボリックリンク)」の先は触りません。
+- **県のフォルダごとに、`gmp_*.csv` 1つは30日を過ぎても残します**(日付のフォルダの中も含めて比べます)。残すのは、**いちばん大きい CSV の半分以上の大きさのものの中で、いちばん新しい1つ**です(病院だけ・一部の市だけの小さい CSV が残って、全業種の CSV が無くならないように)。`全国`・`県不明` には、この「1つ残す」はありません。
+- 次のものは、ごみ箱へ確実に入れられないので**残して**、`_送信ログ.txt` に件数を書きます: **OneDrive の「オンラインのみ」(雲の印)のファイル**、読み取り専用、開いているファイル、ネットワーク・USB などのドライブ、ごみ箱を使わない設定のドライブ、**ごみ箱の設定を確かめられないドライブ**(一覧やログに「このドライブの設定が無い」と出るときは、デスクトップの「ごみ箱」を右クリック →「プロパティ」で、そのドライブが「ごみ箱に移動する」になっていることを見て「OK」を押すと、設定が保存される見込みです)。オンラインのみのファイルも消したいときは、そのフォルダを右クリック →「このデバイス上で常に保持する」にします。
+- ごみ箱へ入れたあと、ごみ箱に入ったことを確かめます。確かめられないとき(途中で PC が止まったときも)は、移し先の直下に `_削除を停止中.txt` が残り、**このファイルを消すまで、古い CSV は1件も消しません**(送信と移動は続けます)。中に、日時と対象の場所が書いてあります。このファイルができたら、対象がごみ箱にあるかを見て、無ければ再開せずに連絡してください。問題が無ければ、このファイルを消すと再開します。
+- OneDrive の中のファイルを消すと、OneDrive 側(ほかの端末)でも消えます。
+- ずっと残すときは、`$KeepDays = 30` を `$KeepDays = 0` にします(移すだけで、消しません)。
+- `_移動の記録.txt`(と控えの `_移動の記録.txt.bak`)は消さないでください。消すと、移したファイルが「前からあるファイル」扱いになります(`$true` のときは、更新日で数えられます)。
+
+### 前からある CSV も消すようにするとき(先に一覧で確かめます)
+
+自動実行を止めて、メモ帳を開きます。
+
+```powershell
+Disable-ScheduledTask -TaskName 'gmp-upload'
+notepad C:\gmp-upload\gmp-upload.ps1
+```
+
+`$ArchiveDir` にフォルダを書き、`$CleanOldArchive = $false` を `$CleanOldArchive = $true` にして、上書き保存して閉じます。次のブロックで、**何も消さずに**、消す対象の一覧を出します。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\gmp-upload\gmp-upload.ps1 -ListOnly
+notepad C:\gmp-upload\_削除対象の一覧.txt
+```
+
+一覧には、対象のファイル(更新日・大きさ(バイト)・場所)、県ごとに残す1つ、件数と合計が出ます。まだ移していない CSV があるときは、実際に動くと県ごとの「残す1つ」が変わることがあります。よければ自動実行を戻します。やめるときは `$false` に戻してから、戻します。
+
+```powershell
+Enable-ScheduledTask -TaskName 'gmp-upload'
+```
 
 ## 0. 先に(1回だけ・VPS側)
 
@@ -74,7 +139,37 @@ Get-ChildItem C:\gmp-upload
 
 > もし `.ps1.txt` のほうを手で持ってきた(メール・USBなど)ときは、`C:\gmp-upload\` に置いて、名前の最後の `.txt` を消して `gmp-upload.ps1` にしてください。
 
-> **すでに使っているPCのスクリプトを新しくするとき**は、この手順4で上書きすると設定が元に戻ります。先に `$SrcDir` と `$PcName` を控えてから上書きし、手順5をもう一度してください。
+### すでに使っているPCのスクリプトを新しくするとき
+
+上書きすると、設定は初期値(`$SrcDir = 'C:\gmp\out'`・`$PcName = 'note'`・`$ArchiveDir = ''`)に戻ります。途中で自動実行が動かないように、先に止めます。次のブロックを貼ると、止めて、今のスクリプトを `gmp-upload.ps1.bak` に残してから新しくし、メモ帳で開きます。
+
+```powershell
+Disable-ScheduledTask -TaskName 'gmp-upload'
+Copy-Item C:\gmp-upload\gmp-upload.ps1 C:\gmp-upload\gmp-upload.ps1.bak -Force
+scp root@162.43.32.37:/var/www/webdock/tools/pc/gmp-upload.ps1.txt C:\gmp-upload\gmp-upload.ps1
+Select-String -Path C:\gmp-upload\gmp-upload.ps1.bak -Pattern '^\$(SrcDir|PcName|KeyFile|Sources) |^\s*@\{ Dir'
+notepad C:\gmp-upload\gmp-upload.ps1
+```
+
+メモ帳で、表示された `.bak` の行と同じになるように `$SrcDir`・`$PcName`(変えていれば `$KeyFile`・`$Sources` も)を直します。移し先を指定するときは `$ArchiveDir` も書きます。上書き保存して閉じたら、次のブロックで設定を確かめます。
+
+```powershell
+Select-String -Path C:\gmp-upload\gmp-upload.ps1 -Pattern '^\$(SrcDir|PcName|ArchiveDir|KeepDays|CleanOldArchive|Sources) |^\s*@\{ Dir'
+```
+
+`$ArchiveDir` を書いたときは、そのフォルダがあることも確かめます(`True` と出れば大丈夫です。場所は書いたものに合わせます)。
+
+```powershell
+Test-Path -LiteralPath 'C:\Users\kit03\OneDrive\Desktop\GMAP\エリア'
+```
+
+よければ、自動実行を戻します(登録し直しは要りません)。
+
+```powershell
+Enable-ScheduledTask -TaskName 'gmp-upload'
+```
+
+> 新しいスクリプトは、最初に動いたときに、送信済みの CSV を県のフォルダへまとめて移します。それも30日で消えます。消したくないときは、戻す前に `$KeepDays = 0` にしてください。
 
 ## 5. 設定を書き換える(PCごとに1回)
 
@@ -91,12 +186,14 @@ notepad C:\gmp-upload\gmp-upload.ps1
 | `$SrcDir = 'C:\gmp\out'` | gmp.exe が `gmp_….csv` を出すフォルダ(CSV が実際にできるフォルダの場所)に。`'` の中だけ変えます |
 | `$PcName = 'note'` | 自宅ノートPCなら `note`、会社PCなら `stoc`、TOC回線のPCなら `toc` |
 
+`$ArchiveDir`(送った CSV の移し先)・`$KeepDays`(消すまでの日数)・`$CleanOldArchive`(前からある CSV も消すか)は、上の「送ったあとのファイル」を見て、必要なら直します。
+
 ほかの行(`$KeyFile`・`$VpsHost`・`$MinAgeMinutes`)は、そのままで動きます。直したら、メモ帳の「ファイル」→「上書き保存」で閉じます(文字コードは変えないでください)。
 
 書き換えたか確かめます。
 
 ```powershell
-Select-String -Path C:\gmp-upload\gmp-upload.ps1 -Pattern '^\$(SrcDir|PcName|KeyFile|VpsHost|MinAgeMinutes|Sources) |^\s*@\{ Dir'
+Select-String -Path C:\gmp-upload\gmp-upload.ps1 -Pattern '^\$(SrcDir|PcName|KeyFile|VpsHost|MinAgeMinutes|ArchiveDir|KeepDays|CleanOldArchive|Sources) |^\s*@\{ Dir'
 ```
 
 ### 複数のフォルダを送るとき(食べログ・HPB も送る)
@@ -131,6 +228,8 @@ Get-ChildItem -LiteralPath $src -Filter 'gmp_*.csv' -File | ForEach-Object { $_.
 ```
 
 最後の数字が、「送信済み」にしたファイルの数です。
+
+ここで「送信済み」にしたファイルも、次に動いたときに県のフォルダへ移り、30日で消えます(残したいときは `$KeepDays = 0`)。
 
 ## 6. 手で1回動かして確かめる
 
@@ -174,7 +273,7 @@ Enable-ScheduledTask -TaskName 'gmp-upload'
 Unregister-ScheduledTask -TaskName 'gmp-upload' -Confirm:$false
 ```
 
-スクリプトも消すときは `Remove-Item -Recurse C:\gmp-upload`、記録も消すときは `$SrcDir` の `_送信済み.txt` と `_送信ログ.txt` を消します。(`_送信済み.txt` を消すと、次に動かしたとき全部また送ります。)
+スクリプトも消すときは `Remove-Item -Recurse C:\gmp-upload`、記録も消すときは `$SrcDir` の `_送信済み.txt` と `_送信ログ.txt` を消します。移し先のフォルダは残ります(自動では消えなくなります)。(`_送信済み.txt` を消すと、次に動かしたとき全部また送ります。)
 
 **このPCから送れなくする(鍵を無効にする)** … VPS で、`/home/gmpup/.ssh/authorized_keys` の、そのPCの行(行末が `gmp-upload-PC名`)を消します。
 
@@ -193,4 +292,5 @@ sed -i '/gmp-upload-PC名/d' /home/gmpup/.ssh/authorized_keys
 | `sftp.exe が見つかりません` | Windows の「設定 → アプリ → オプション機能」で「OpenSSH クライアント」を追加 |
 | `VPS上の大きさが違います` | 送信中に途切れた。次回(30分後)に自動でやり直します |
 | `sftp が失敗しました` と `Couldn't rename`(同じ名前がまだ VPS にある) | 前に送ったファイルがまだ取り込み待ち。取り込まれたあとの次回に自動で通ります |
+| CSV がフォルダから無くなった | 送れたものは県のフォルダ(上の「移し先」)に移っています。`_送信ログ.txt` の「移動」「ごみ箱へ」の行で分かります |
 | 何も送られない | 最終更新から15分たっていない、または `_送信済み.txt` に載っている。`_送信ログ.txt` を見る |

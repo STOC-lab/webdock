@@ -842,7 +842,7 @@ cd /var/www/webdock && sed "s#@NODE@#$(command -v node)#" ops/cron.d/webdock-inb
 
 ### PC側
 
-`tools/pc/gmp-upload.ps1`(会社PCでは .ps1 のダウンロードがブロックされるので、同じ中身の `gmp-upload.ps1.txt` もあります)と、手順書 `tools/pc/README-gmp-upload.md`。元のファイルは移動・削除せず、送った記録は `_送信済み.txt`、動きの記録は `_送信ログ.txt`。
+`tools/pc/gmp-upload.ps1`(会社PCでは .ps1 のダウンロードがブロックされるので、同じ中身の `gmp-upload.ps1.txt` もあります)と、手順書 `tools/pc/README-gmp-upload.md`。送れた CSV は県ごとのフォルダへ移し、一定の日数がたったらごみ箱へ入れます(設定と注意は手順書)。送った記録は `_送信済み.txt`、動きの記録は `_送信ログ.txt`。
 
 - テスト: `node test/inbox.test.js`(DB・ネットワーク・実際の取り込み不要。`npm test` にも含む)・`node test/setup-inbox.test.js`(設置スクリプト。実際の /etc/ssh は触らず、`SSHD_TEST_CMD` などで差し替え。root で useradd があるときだけ動き、なければスキップ)。管理画面の部分は `node test/admin.test.js`。
 
