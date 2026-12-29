@@ -20,11 +20,13 @@ const wh = require('../src/warehouse');
 const { siteHostOf } = require('../src/siteHost');
 const im = require('../src/importMatch');
 const { isLockError, isTransient, withRetry, EXIT_TEMPFAIL } = require('../src/dbRetry');
+const { maskSecrets } = require('../src/inboxImport');
 
 const BIG_FILE = 200 * 1024 * 1024;
 const CHUNK = 64 * 1024 * 1024;
 const LINK_CHUNK = 50000;
 const LINK_WARNING = '店の行は取り込みました。営業管理の店との結び付けは次の取り込みで行います';
+const LINK_SKIPPED_WARNING = '営業管理の店にアクセスできないため、結び付けを飛ばしました(権限を確認してください)';
 
 /** 書き込みの1文。ロックの競合はやり直す(このファイルの書き込みはトランザクションを使わない=自動コミットなので、失敗した1文はまるごと取り消されていて、やり直しても二重にならない) */
 const write = (pool, sql, params) => withRetry(() => pool.query(sql, params));
@@ -336,9 +338,9 @@ async function applyFills(pool, fills, hasSiteHost, hasHistory) {
 
 async function linkStep(pool, log = console.error) {
   try {
-    await pool.query('SELECT 1 FROM stoc_sales.stores LIMIT 1');
+    await withRetry(() => pool.query('SELECT 1 FROM stoc_sales.stores LIMIT 1'));
   } catch (e) {
-    if (isTransient(e)) throw e; // 接続の失敗は、次の回にやり直す
+    if (isTransient(e) || isLockError(e)) throw e; // 接続の失敗・ロックの競合は、飛ばさずに呼び出し側で扱う
     log('警告: stoc_sales.stores にアクセスできないためリンク処理をスキップします: ' + e.message);
     return null;
   }
@@ -510,13 +512,15 @@ async function main() {
       let warning = '';
       if (!o.dryRun) {
         try {
-          await linkStep(pool);
-          if (o.carryForms) await carryFormsStep(pool);
+          if (await linkStep(pool) === null) warning = LINK_SKIPPED_WARNING; // null=飛ばした(0件とは別)
         } catch (e) {
           if (!isLockError(e)) { report(''); throw e; }
           // 店の行は入っている。結び付けは毎回すべての店が対象なので、次の取り込みで補われる
           warning = LINK_WARNING;
           console.error(`警告: ${LINK_WARNING}(${e.message})`);
+        }
+        if (o.carryForms) {
+          try { await carryFormsStep(pool); } catch (e) { report(warning); throw e; }
         }
       }
       report(warning);
@@ -525,7 +529,9 @@ async function main() {
       throw e;
     } finally {
       if (runId !== null) try {
-        const base = [total.files, total.rows, total.inserted, im.updatedOf(total), total.skipped, errors.length ? errors.join('\n').slice(0, 60000) : null];
+        // 途中で例外になった回が、記録の上で正常終了に見えないようにする
+        const notes = failure ? [...errors, failure.message || failure.code || String(failure)] : errors;
+        const base = [total.files, total.rows, total.inserted, im.updatedOf(total), total.skipped, notes.length ? maskSecrets(notes.join('\n')).slice(0, 60000) : null];
         if (hasRunCols) {
           await write(pool,
             'UPDATE stoc_master.import_runs SET finished_at = NOW(), files = ?, rows_read = ?, inserted = ?, updated = ?, skipped = ?, errors = ?, cid_matched = ?, phone_matched = ?, phone_url_filled = ?, phone_url_differed = ?, held = ? WHERE id = ?',

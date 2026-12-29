@@ -6,7 +6,7 @@
  *   ファイルは少しずつ読み(大きくてもメモリを食わない)、batch 行ずつまとめて upsert する。
  */
 
-const { isTransient } = require('./dbRetry');
+const { isTransient, withRetry } = require('./dbRetry');
 const fs = require('fs');
 const path = require('path');
 const wh = require('./warehouse');
@@ -276,7 +276,7 @@ async function writeBatch(pool, source, batch, fileName, stats, { dryRun, seen }
       if (!recs.length) continue;
       const params = [];
       for (const r of recs) { for (const c of cols) params.push(r[c] === undefined ? null : r[c]); params.push(fileName); }
-      await pool.query(upsertSql(source, recs.length, { repeat }), params);
+      await withRetry(() => pool.query(upsertSql(source, recs.length, { repeat }), params)); // 自動コミットの1文なので、やり直しても二重にならない
     }
   }
   const inserted = fresh.filter((r) => !existing.has(r.shop_code)).length;

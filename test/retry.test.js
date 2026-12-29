@@ -12,7 +12,7 @@ const express = require('express');
 const R = require('../src/dbRetry');
 const IM = require('../src/inboxImport');
 const CLI = require('../cli/inbox-import');
-const { carryFormsStep } = require('../cli/warehouse-import');
+const { carryFormsStep, linkStep } = require('../cli/warehouse-import');
 const { makeWarehouseWriter } = require('../cli/find-forms');
 const { importFile } = require('../src/sourceListings');
 const { registerAdminWarehouse, parseImportSummary } = require('../src/adminWarehouse');
@@ -34,11 +34,11 @@ const ROOT = path.join(__dirname, '..');
 
 /** 本物の cli/warehouse-import.js を、偽のDBで動かす */
 let seq = 0;
-function runWarehouse(fake, args = [], header = '屋号,電話番号,CID,口コミ数', rows = ['店A,0791234567,111,5', '店B,0797654321,222,7']) {
+function runWarehouse(fake, args = [], header = '屋号,電話番号,CID,口コミ数', rows = ['店A,0791234567,111,5', '店B,0797654321,222,7'], extra = []) {
   const dir = fs.mkdtempSync(path.join(tmp, 'wh-'));
   fs.writeFileSync(path.join(dir, 'gmp_t.csv'), [header, ...rows].join('\n'));
   const stateFile = path.join(tmp, `state-${++seq}.json`);
-  const r = spawnSync(process.execPath, ['-r', './test/fixtures/fake-mysql.js', 'cli/warehouse-import.js', ...(args.length ? args : ['--root', dir])],
+  const r = spawnSync(process.execPath, ['-r', './test/fixtures/fake-mysql.js', 'cli/warehouse-import.js', ...(args.length ? args : ['--root', dir]), ...extra],
     { cwd: ROOT, encoding: 'utf8', env: { ...process.env, FAKE_FAIL: fake, FAKE_STATE: stateFile } });
   const lines = (r.stdout + r.stderr).split('\n').filter(Boolean);
   let state = null; try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* なし */ }
@@ -90,6 +90,51 @@ function runWarehouse(fake, args = [], header = '屋号,電話番号,CID,口コ�
     eq([bad.code, bad.judge.ok, !!bad.judge.transient], [0, false, false], 'CSVの中身の誤りは一時的ではない');
     eq(runWarehouse('link:1213:2', ['--link-only']).code, 0, '営業管理とつなぐ: デッドロックはやり直して成功');
     eq(runWarehouse('link:1213:99', ['--link-only']).code, 1, '営業管理とつなぐ: ずっと続けば失敗');
+  }
+
+  // ---- 結び付けの確認・フォームの引き継ぎ・取り込みの記録 ----
+  {
+    const once = runWarehouse('stores:1213:2');
+    eq([once.code, once.judge.ok, once.result.warning, once.state.tries.stores, once.state.tries.link], [0, true, '', 3, 1], '最初の確認のデッドロックはやり直して結び付ける');
+    const held = runWarehouse('stores:1213:99');
+    eq([held.code, held.judge.ok, held.state.tries.stores, held.state.tries.link || 0], [0, true, 5, 0], '最初の確認がずっと競合 → 注意つき成功');
+    ok(/次の取り込みで行います/.test(held.result.warning), '注意の文(次の取り込みで)');
+    for (const no of ['1142', '1146']) {
+      const s = runWarehouse(`stores:${no}:99`);
+      eq([s.code, s.judge.ok, s.state.tries.stores, s.state.tries.link || 0], [0, true, 1, 0], '権限なし・表なしは飛ばして成功: ' + no);
+      ok(/結び付けを飛ばしました\(権限を確認してください\)/.test(s.result.warning), '飛ばしたことが結果JSONに載る');
+      ok(/飛ばしました/.test(IM.viewRecord({ ok: true, warning: s.result.warning }).warning) && /飛ばしました/.test(parseImportSummary(s.lines).warning), '記録と画面で気づける');
+    }
+    let n = 0;
+    const zero = await linkStep({ query: async (sql) => (/MIN\(id\)/.test(sql) ? [[{ lo: null }]] : [[{ c: null }]]) }, () => { n++; });
+    eq(zero, 0, '対象0件は null ではなく 0');
+
+    const carry = runWarehouse('carry:1213:99', [], undefined, undefined, ['--carry-forms']);
+    eq([carry.code, carry.judge.ok, carry.result.warning, carry.result.rows], [1, false, '', 2], '引き継ぎの失敗は注意に置き換えず失敗。結果JSONは出る');
+    const carryOk = runWarehouse('carry:1213:1', [], undefined, undefined, ['--carry-forms']);
+    eq([carryOk.code, carryOk.judge.ok, carryOk.result.warning], [0, true, ''], '引き継ぎの1回のデッドロックはやり直して成功');
+
+    eq(runWarehouse('').state.runErrors, null, '正常な回の errors は空');
+    const f = runWarehouse('link:1142:99').state.runErrors;
+    ok(/fake 1142/.test(f) && f.includes('password=***') && !f.includes('himitsu123'), '例外で終わった回は errors に理由(秘密は伏せる)');
+    const both = runWarehouse('link:1142:99', [], '名前,電話番号').state.runErrors;
+    ok(/屋号/.test(both) && /fake 1142/.test(both), 'ファイルの誤りと例外の両方が残る');
+  }
+
+  // ---- 食べログ・HPB の書き込みのやり直し ----
+  {
+    const csv = path.join(tmp, 'hpb_r.csv');
+    fs.writeFileSync(csv, '店舗コード,店舗名,電話番号,住所,緯度,経度\nA1,店,0791234567,兵庫県姫路市,34.8,134.6\nA2,店2,0791234568,兵庫県姫路市,34.8,134.6\nA1,店,0791234567,兵庫県姫路市,34.8,134.6\n');
+    let tries = 0;
+    const written = [];
+    const pool = { query: async (sql) => {
+      if (/^SELECT shop_code/.test(sql)) return [[{ shop_code: 'A2' }]];
+      if (/^INSERT INTO stoc_master\.source_import_runs/.test(sql)) return [{ insertId: 1 }];
+      if (/ON DUPLICATE KEY UPDATE/.test(sql)) { if (++tries === 1) throw dbErr(1213); written.push(sql); }
+      return [{}];
+    } };
+    const s = await importFile({ source: 'hpb', file: csv, pool });
+    eq([s.errors, s.rows, s.inserted, s.updated, s.duplicates, tries, written.length], [0, 3, 1, 1, 1, 2, 1], '食べログ・HPB: デッドロックはやり直し、件数は二重にならない');
   }
 
   // ---- フォームの引き継ぎ・夜間フォーム探し・食べログ/HPB ----

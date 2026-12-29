@@ -1,7 +1,7 @@
 'use strict';
 /**
  * テスト専用: node -r test/fixtures/fake-mysql.js cli/warehouse-import.js … で、mysql2/promise を偽物に差し替える(DB不要)。
- *   FAKE_FAIL="種類:エラー:回数,…"  種類 = connect / upsert / history / link / run(import_runs の最後の書き込み)
+ *   FAKE_FAIL="種類:エラー:回数,…"  種類 = connect / upsert / history / stores(stoc_sales.stores の確認) / link / carry / run(import_runs の最後の書き込み)
  *                                   エラー = errno(数字)か code(文字)。回数 = 何回目まで失敗するか
  *   FAKE_STATE=<パス>              終わりに、実行した回数と書き込んだ行数をJSONで書く
  */
@@ -27,7 +27,9 @@ async function query(sql, params = []) {
   if (/information_schema\.(COLUMNS|STATISTICS)/.test(sql) && /IN \(/.test(sql)) return [[{ n: 2 }]];
   if (/information_schema/.test(sql)) return [[{ n: 1 }]];
   if (/^INSERT INTO stoc_master\.import_runs/.test(sql)) return [{ insertId: 1 }];
-  if (/^UPDATE stoc_master\.import_runs/.test(sql)) { hit('run'); return [{}]; }
+  if (/^UPDATE stoc_master\.import_runs/.test(sql)) { hit('run'); state.runErrors = params[5]; return [{}]; }
+  if (/^SELECT 1 FROM stoc_sales\.stores/.test(sql)) { hit('stores'); return [[{ 1: 1 }]]; }
+  if (/^INSERT( IGNORE)? INTO stoc_sales\./.test(sql)) { hit('carry'); return [{ affectedRows: 1 }]; }
   if (/^INSERT INTO stoc_master\.shops /.test(sql)) {
     hit('upsert');
     const width = sql.slice(sql.indexOf('(') + 1, sql.indexOf(')')).split(',').length - 2; // first_seen_at・last_seen_at は NOW()
