@@ -12,13 +12,16 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { PREFECTURES } = require('./regions');
+const { EXIT_TEMPFAIL } = require('./dbRetry');
 
 const DEFAULT_INBOX = '/var/data/gmp-in/inbox'; // /var/data/gmp-in は gmpup(SFTP専用)の閉じ込め先。PCからは /inbox/<PC名>/ に見える
 const DEFAULT_LOG = path.join(__dirname, '..', 'data', 'inbox_import_log.jsonl');
 const MIN_AGE_MS = 2 * 60 * 1000; // 最終更新から2分以内のファイルは、送信の途中かもしれないので触らない
 const DEFAULTS = { minFreeMb: 1500, maxFiles: 5, keepDays: 30 };
 const PC_NAME = /^[a-z0-9][a-z0-9_-]{0,30}$/; // PC名のフォルダ(note / stoc / toc など)
+const MAX_RETRIES = 3; // データベースに接続できないときの自動のやり直し(同じファイルにつき)。超えたら _error
 const SPECIAL_DIRS = new Set(['_done', '_error', '_work']);
 // 受け取る名前: gmp_ の .csv / .zip、食べログ(tabelog_ と収集ツールの tb_csv_)・HPB(hpb_ と収集ツールの 美容サロン一覧_)の .csv / .tsv。ドット始まり(.tmp_ で送信中)・区切り文字・ワイルドカード・制御文字・".." は不可
 const BODY = '[^\\/\\\\*?\\u0000-\\u001f\\u007f]+';
@@ -95,10 +98,29 @@ function parseResultLine(lines) {
     try {
       const o = JSON.parse(m[1]);
       const n = (k) => (Number.isFinite(Number(o[k])) ? Number(o[k]) : 0);
-      return { files: n('files'), rows: n('rows'), cid: n('cid'), phone: n('phone'), exact: n('exact'), held: n('held'), inserted: n('inserted'), updated: n('updated'), duplicates: n('duplicates'), skipped: n('skipped'), errors: n('errors'), dryRun: !!o.dryRun, message: String(o.message || '').slice(0, 200) };
+      return { files: n('files'), rows: n('rows'), cid: n('cid'), phone: n('phone'), exact: n('exact'), held: n('held'), inserted: n('inserted'), updated: n('updated'), duplicates: n('duplicates'), skipped: n('skipped'), errors: n('errors'), dryRun: !!o.dryRun, message: String(o.message || '').slice(0, 200), warning: String(o.warning || '').slice(0, 200) };
     } catch { return null; }
   }
   return null;
+}
+
+/** 記録・ログ・画面に出す文から、パスワードや接続文字列の認証部分を伏せる */
+function maskSecrets(text, env = process.env) {
+  let t = String(text === undefined || text === null ? '' : text)
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s\/]+@/gi, '$1***@')
+    .replace(/((?:password|passwd|pwd|pass|secret|token|api[_-]?key)["']?\s*[=:]\s*)(?!YES\b|NO\b)("[^"]*"|'[^']*'|[^\s,;)]+)/gi, '$1***');
+  for (const k of ['WH_DB_PASS', 'DB_PASS']) if (env[k] && env[k].length >= 4) t = t.split(env[k]).join('***');
+  return t;
+}
+
+/** 出力の中の最後の「エラー…」の行(秘密を伏せて、長さを切る)。なければ '' */
+function errorLineOf(lines) {
+  const arr = Array.isArray(lines) ? lines : [];
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const s = String(arr[i]).trim();
+    if (/^エラー(?=[\s:：])/.test(s)) return maskSecrets(s).slice(0, 150);
+  }
+  return '';
 }
 
 /**
@@ -108,10 +130,13 @@ function parseResultLine(lines) {
  */
 function judgeResult({ code, lines }) {
   const r = parseResultLine(lines);
-  if (code !== 0) return { ok: false, reason: `終了コード ${code === null ? '(強制終了)' : code}`, result: r };
-  if (!r) return { ok: false, reason: '取り込み結果が出力されませんでした', result: null };
-  if (r.errors > 0) return { ok: false, reason: `取り込みでエラー ${r.errors}件${r.message ? ': ' + r.message : ''}`, result: r };
-  if (r.rows < 1) return { ok: false, reason: '読み込めた行が0件でした', result: r };
+  const line = errorLineOf(lines);
+  const ng = (reason) => ({ ok: false, reason: maskSecrets(line ? `${reason}(${line})` : reason), result: r });
+  if (code === EXIT_TEMPFAIL) return { ...ng('データベースに接続できませんでした'), transient: true };
+  if (code !== 0) return ng(`終了コード ${code === null ? '(強制終了)' : code}`);
+  if (!r) return ng('取り込み結果が出力されませんでした');
+  if (r.errors > 0) return ng(`取り込みでエラー ${r.errors}件${r.message ? ': ' + r.message : ''}`);
+  if (r.rows < 1) return ng('読み込めた行が0件でした');
   return { ok: true, reason: '', result: r };
 }
 
@@ -205,6 +230,24 @@ function requeueError(inboxDir, errName) {
   return { ok: true, message: `${s.pc} の受け取りフォルダへ戻しました。次の自動取り込み(15分ごと)で取り込みます。`, pc: s.pc, name: dest };
 }
 
+// ---------- 自動のやり直しの回数 ----------
+// _work(root だけが見られる)に1ファイル1つ。別名に書いてから rename するので、途中で落ちても壊れた内容は残らない。
+// 同じ名前でも大きさ・更新時刻が違えば(送り直されたファイル)、0回から数え直す
+const retryFile = (inbox, pc, name) => path.join(inbox, '_work', `retry_${crypto.createHash('sha1').update(movedName(pc, name)).digest('hex')}.json`);
+function retryCount(inbox, e) {
+  try {
+    const o = JSON.parse(fs.readFileSync(retryFile(inbox, e.pc, e.name), 'utf8'));
+    return o.size === e.size && o.mtimeMs === e.mtimeMs && Number.isInteger(o.count) ? o.count : 0;
+  } catch { return 0; }
+}
+function saveRetryCount(inbox, e, count) {
+  const file = retryFile(inbox, e.pc, e.name);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file + '.tmp', JSON.stringify({ size: e.size, mtimeMs: e.mtimeMs, count }), 'utf8');
+  fs.renameSync(file + '.tmp', file);
+}
+function clearRetryCount(inbox, e) { try { fs.unlinkSync(retryFile(inbox, e.pc, e.name)); } catch { /* なくてよい */ } }
+
 /** 記録(JSON Lines)の最後の n 件(新しい順)。壊れた行は飛ばす。大きなファイルは後ろの部分だけ読む */
 function readLogTail(file, n = 50) {
   let fd;
@@ -235,10 +278,15 @@ function viewRecord(o) {
   const s = (v, max = 200) => String(v === undefined || v === null ? '' : v).slice(0, max);
   const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const kind = Object.prototype.hasOwnProperty.call(KIND_LABELS, o.kind) ? o.kind : kindOfName(String(o.file || '').split('/')[0]) || 'gbp'; // 種類のない古い記録は GBP
+  // 理由にエラーの行がない古い記録は、出力の末尾から拾う
+  let reason = s(o.reason, 300);
+  const line = o.ok === true ? '' : errorLineOf(o.errorTail);
+  if (line && !reason.includes('エラー:')) reason = `${reason}(${line})`;
   return {
+    warning: s(o.warning), retryLater: o.retryLater === true,
     kind, kindLabel: KIND_LABELS[kind], updated: n(o.updated), duplicates: n(o.duplicates), skipped: n(o.skipped),
     at: s(o.startedAt, 40), pc: s(o.pc, 40), file: s(o.file), prefecture: prefectureFromName(String(o.file || '').split('/').pop()),
-    rows: n(o.rows), cid: n(o.cid), inserted: n(o.inserted), errors: n(o.errors), ok: o.ok === true, dryRun: o.dryRun === true, reason: s(o.reason),
+    rows: n(o.rows), cid: n(o.cid), inserted: n(o.inserted), errors: n(o.errors), ok: o.ok === true, dryRun: o.dryRun === true, reason: maskSecrets(reason).slice(0, 300),
     seconds: n(o.seconds),
   };
 }
@@ -250,14 +298,14 @@ function viewRecord(o) {
  *   opts: { inboxDir, minFreeMb, maxFiles, keepDays, dryRun, logFile }
  *   deps: { now(): Date, memAvailableMb(): number|null, importRunning(): boolean, runImport({root, pattern}): Promise<{code, lines}>,
  *           lock(): boolean, unlock(), log(msg), extractZip(zipPath, destDir): {saved:[names]} }
- * 戻り: { status: 'locked'|'busy'|'lowmem'|'idle'|'done', processed, failed, remaining }
+ * 戻り: { status: 'locked'|'busy'|'lowmem'|'idle'|'dbdown'|'done', processed, failed, retried, remaining }
  */
 async function run(opts, deps) {
   const o = { ...DEFAULTS, dryRun: false, ...opts };
   const log = deps.log || (() => {});
   const inbox = o.inboxDir;
   const now = () => deps.now();
-  const result = { status: 'idle', processed: 0, failed: 0, remaining: 0 };
+  const result = { status: 'idle', processed: 0, failed: 0, retried: 0, remaining: 0 };
 
   const mem = deps.memAvailableMb();
   const candidates = selectCandidates(scanInbox(inbox), { now: now().getTime() });
@@ -300,6 +348,17 @@ async function run(opts, deps) {
       const out = await importOne(src, e, o, deps, log);
       const endedAt = now();
       const seconds = Math.round((endedAt.getTime() - startedAt.getTime()) / 1000);
+      // データベースに接続できなかったときは、受け取りフォルダに残して次の回にやり直す(MAX_RETRIES 回まで)
+      let retryNo = 0;
+      if (!out.ok && out.transient) {
+        const n = retryCount(inbox, e) + 1;
+        if (n <= MAX_RETRIES) {
+          try { saveRetryCount(inbox, e, n); retryNo = n; } catch (err) { log('警告: やり直しの回数を記録できないため、_error へ移します: ' + err.message); }
+        } else {
+          out.reason = `やり直し${MAX_RETRIES}回でも取り込めませんでした: ${out.reason}`;
+          for (const item of out.items) if (!item.ok) item.reason = out.reason;
+        }
+      }
       for (const item of out.items) {
         try {
           appendLog(o.logFile, {
@@ -308,15 +367,24 @@ async function run(opts, deps) {
             inserted: item.result ? item.result.inserted : 0, updated: item.result ? item.result.updated : 0,
             skipped: item.result ? item.result.skipped : 0, duplicates: item.result ? item.result.duplicates : 0, errors: item.result ? item.result.errors : 0, held: item.result ? item.result.held : 0,
             reason: item.reason, errorTail: item.ok ? [] : item.tail,
+            warning: item.result && item.ok ? item.result.warning : '', retryLater: retryNo > 0 && !item.ok,
           });
         } catch (err) { log('警告: 記録を書けませんでした: ' + err.message); }
+      }
+      if (retryNo) {
+        log(`  → 取り込み失敗: ${out.reason}。受け取りフォルダに残し、次の回にやり直します(${retryNo}/${MAX_RETRIES}回目の予定)。残りのファイルも次の回にします。`);
+        result.retried++;
+        result.status = 'dbdown';
+        break;
       }
       try {
         const destDir = out.ok ? doneRoot : errRoot;
         fs.mkdirSync(destDir, { recursive: true });
         const dest = path.join(destDir, freeName(destDir, movedName(e.pc, e.name)));
         fs.renameSync(src, dest);
-        log(`  → ${out.ok ? '取り込み完了。' : '取り込み失敗: ' + out.reason + '。'}${path.relative(inbox, dest)} へ移しました(${seconds}秒)。`);
+        clearRetryCount(inbox, e);
+        const warning = out.ok ? [...new Set(out.items.map((x) => x.result && x.result.warning).filter(Boolean))].join(' / ') : '';
+        log(`  → ${out.ok ? '取り込み完了。' + (warning ? '注意: ' + warning + '。' : '') : '取り込み失敗: ' + out.reason + '。'}${path.relative(inbox, dest)} へ移しました(${seconds}秒)。`);
       } catch (err) {
         // 移せなかったときは、次回また同じファイルを取り込んでしまうので、ここで止める
         log(`エラー: ${e.name} を移せませんでした(${err.message})。二重に取り込まないよう、今回はここで止めます。`);
@@ -326,6 +394,7 @@ async function run(opts, deps) {
       }
       if (out.ok) result.processed++; else result.failed++;
       result.status = 'done';
+      if (out.transient) { log('データベースに接続できないため、残りのファイルは次の回にします。'); result.status = 'dbdown'; break; }
     }
     cleanDone(inbox, now(), o.keepDays, log);
     return { ...result, status: result.status === 'idle' ? 'done' : result.status, remaining: Math.max(0, candidates.length - result.processed - result.failed) };
@@ -374,8 +443,8 @@ async function importOne(src, e, o, deps, log) {
       const kind = kindOfName(c.name) || 'gbp';
       const r = await deps.runImport({ root, pattern: c.name, kind });
       const j = judgeResult(r);
-      items.push({ label: c.label, ok: j.ok, code: r.code, result: j.result, reason: j.reason, tail: (r.lines || []).slice(-8).map((x) => String(x).slice(0, 300)) });
-      if (!j.ok) return { ok: false, reason: j.reason, items };
+      items.push({ label: c.label, ok: j.ok, code: r.code, result: j.result, reason: j.reason, tail: (r.lines || []).slice(-8).map((x) => maskSecrets(x).slice(0, 300)) });
+      if (!j.ok) return { ok: false, reason: j.reason, transient: !!j.transient, items };
       log(kind === 'gbp'
         ? `  ${c.label}: 読込${j.result.rows} CIDで一致${j.result.cid} 新規${j.result.inserted} エラー${j.result.errors}`
         : `  ${c.label}: ${KIND_LABELS[kind]} 読込${j.result.rows} 新規${j.result.inserted} 更新${j.result.updated} 重複${j.result.duplicates} スキップ${j.result.skipped}`);
@@ -398,6 +467,6 @@ function cleanDone(inbox, now, keepDays, log) {
 
 module.exports = {
   DEFAULT_INBOX, DEFAULT_LOG, MIN_AGE_MS, DEFAULTS, ROMAJI, prefectureFromName, kindOfName, KIND_LABELS, isTargetName, isPcName, selectCandidates, pickBatch,
-  parseMemAvailableMb, memoryOk, parseResultLine, judgeResult, movedName, doneDirName, splitErrorName, expiredDoneDirs, freeName,
+  MAX_RETRIES, maskSecrets, errorLineOf, parseMemAvailableMb, memoryOk, parseResultLine, judgeResult, movedName, doneDirName, splitErrorName, expiredDoneDirs, freeName,
   scanInbox, listErrorFiles, requeueError, readLogTail, appendLog, viewRecord, run, importOne, cleanDone,
 };

@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const SL = require('../src/sourceListings');
+const { isTransient, EXIT_TEMPFAIL } = require('../src/dbRetry');
 const { makePool, makeReadOnlyPool } = require('./warehouse-import');
 
 function parseArgs(argv) {
@@ -36,11 +37,11 @@ async function main() {
   console.error(`${SL.SPECS[o.source].label}を取り込みます: ${path.basename(file)}${o.dryRun ? ' [試し取り込み: 書き込みません]' : ''}`);
   const pool = o.dryRun ? await makeReadOnlyPool() : makePool();
   let r;
-  try { r = await SL.importFile({ ...o, file, pool }); } finally { await pool.end(); }
+  try { r = await SL.importFile({ ...o, file, pool }); } finally { await pool.end().catch(() => {}); }
   if (r.errors) console.error('  エラー: ' + r.message);
   console.error(`読込${r.rows} 新規${r.inserted} 更新${r.updated} 重複${r.duplicates} スキップ${r.skipped}`);
   console.error('取り込み結果JSON: ' + JSON.stringify({ dryRun: o.dryRun, source: o.source, ...r }));
 }
 
 module.exports = { parseArgs };
-if (require.main === module) main().catch((e) => { console.error('エラー: ' + e.message); process.exit(1); });
+if (require.main === module) main().catch((e) => { console.error('エラー: ' + (e.message || e.code)); process.exit(isTransient(e) ? EXIT_TEMPFAIL : 1); });

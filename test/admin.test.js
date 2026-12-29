@@ -48,7 +48,7 @@ async function boot(opts = {}) {
   const inboxLog = path.join(tmp, 'inbox-log-' + (bootSeq + 1) + '.jsonl');
   let statsCalls = 0;
   const r = registerAdminWarehouse(app, {
-    password: PASS, allowIps: '203.0.113.10', secret: 'test-secret', jobs, uploadDir, exportDir, inboxDir, inboxLog, lastFormFile: path.join(tmp, 'lastform-' + (++bootSeq) + '.json'),
+    password: PASS, allowIps: '203.0.113.10', secret: 'test-secret', jobs, autoImport: { lock: () => true, unlock: () => {}, running: () => false }, uploadDir, exportDir, inboxDir, inboxLog, lastFormFile: path.join(tmp, 'lastform-' + (++bootSeq) + '.json'),
     listingStats: async () => [{ source: 'tabelog', label: '食べログ', ready: true, total: 1234, recent: 56, prefs: [{ prefecture: '兵庫県', n: 1000 }] }, { source: 'hpb', label: 'HPB', ready: false, total: 0, recent: 0, prefs: [] }],
     statsStore: null, nightStore: { schedule: async () => ({ start: 22, end: 6, enabled: true, from: null, tableReady: true }), save: async () => {}, stats: async () => ({ since: '2026-01-01 22:00:00', totals: {}, rows: [], reasons: [] }) }, queryStats: async () => { statsCalls++; return { total: 3, rows: [{ prefecture: '兵庫県', total: 3, web: 2, linked: 1, form: 1, sizeChecked: 0, small: 0, large: 0 }], sizeAvailable: true }; },
     ...opts,
