@@ -19,10 +19,15 @@ const path = require('path');
 const wh = require('../src/warehouse');
 const { siteHostOf } = require('../src/siteHost');
 const im = require('../src/importMatch');
+const { isLockError, isTransient, withRetry, EXIT_TEMPFAIL } = require('../src/dbRetry');
 
 const BIG_FILE = 200 * 1024 * 1024;
 const CHUNK = 64 * 1024 * 1024;
 const LINK_CHUNK = 50000;
+const LINK_WARNING = '店の行は取り込みました。営業管理の店との結び付けは次の取り込みで行います';
+
+/** 書き込みの1文。ロックの競合はやり直す(このファイルの書き込みはトランザクションを使わない=自動コミットなので、失敗した1文はまるごと取り消されていて、やり直しても二重にならない) */
+const write = (pool, sql, params) => withRetry(() => pool.query(sql, params));
 
 function parseArgs(argv) {
   const o = { root: null, dryRun: false, batch: 1000, linkOnly: false, pattern: null, carryForms: false };
@@ -185,7 +190,7 @@ function planHistory(recs, existing) {
 async function insertHistory(pool, rows) {
   for (let i = 0; i < rows.length; i += 1000) {
     const part = rows.slice(i, i + 1000);
-    await pool.query(`INSERT INTO stoc_master.shop_metrics_history (shop_id, captured_at, review_count, photo_count, rating) VALUES ${part.map(() => '(?,NOW(),?,?,?)').join(',')}`, part.flat());
+    await write(pool, `INSERT INTO stoc_master.shop_metrics_history (shop_id, captured_at, review_count, photo_count, rating) VALUES ${part.map(() => '(?,NOW(),?,?,?)').join(',')}`, part.flat());
   }
 }
 
@@ -210,7 +215,7 @@ async function upsertBatch(pool, recs, stats, hasBs, hasSiteHost = false, hasHis
     if (cids.length) { const [[x]] = await pool.query('SELECT COUNT(*) AS n FROM stoc_master.shops WHERE cid IN (?)', [cids]); existing += Number(x.n); }
     if (fbs.length) { const [[x]] = await pool.query('SELECT COUNT(*) AS n FROM stoc_master.shops WHERE fallback_key IN (?)', [fbs]); existing += Number(x.n); }
   }
-  await pool.query(upsertSql(recs.length, hasBs, hasSiteHost), params);
+  await write(pool, upsertSql(recs.length, hasBs, hasSiteHost), params);
   const inserted = cids.length + fbs.length - existing;
   stats.inserted += inserted;
   stats.updated += recs.length - inserted;
@@ -317,7 +322,7 @@ async function applyFills(pool, fills, hasSiteHost, hasHistory) {
       if (hasSiteHost) { sets.push('site_host = IF(website_url <=> ?, ?, site_host)'); params.push(was, siteHostOf(url) || ''); }
       sets.push('website_url = IF(website_url <=> ?, ?, website_url)'); params.push(was, url);
     }
-    await pool.query(`UPDATE stoc_master.shops SET ${sets.join(', ')} WHERE id = ?`, [...params, f.id]);
+    await write(pool, `UPDATE stoc_master.shops SET ${sets.join(', ')} WHERE id = ?`, [...params, f.id]);
   }
   let history = 0;
   if (hasHistory) {
@@ -333,6 +338,7 @@ async function linkStep(pool, log = console.error) {
   try {
     await pool.query('SELECT 1 FROM stoc_sales.stores LIMIT 1');
   } catch (e) {
+    if (isTransient(e)) throw e; // 接続の失敗は、次の回にやり直す
     log('警告: stoc_sales.stores にアクセスできないためリンク処理をスキップします: ' + e.message);
     return null;
   }
@@ -346,7 +352,7 @@ async function linkStep(pool, log = console.error) {
   if (r.lo === null) return 0;
   let linked = 0;
   for (let lo = Number(r.lo); lo <= Number(r.hi); lo += LINK_CHUNK) {
-    const [res] = await pool.query(
+    const [res] = await write(pool,
       `UPDATE stoc_master.shops w JOIN stoc_sales.stores s ON s.cid = ${wcid}
        SET w.stoc_store_id = s.id
        WHERE w.id >= ? AND w.id < ? AND w.cid IS NOT NULL AND s.merged_into IS NULL AND (w.stoc_store_id IS NULL OR w.stoc_store_id <> s.id)`,
@@ -376,13 +382,13 @@ async function carryFormsStep(pool, log = console.error) {
     const base = "stoc_store_id IS NOT NULL AND form_status = 'url_found' AND id >= ? AND id < ?";
     for (let lo = Number(r.lo); lo <= Number(r.hi); lo += LINK_CHUNK) {
       const range = [lo, lo + LINK_CHUNK];
-      const [a] = await pool.query(
+      const [a] = await write(pool,
         `INSERT IGNORE INTO stoc_sales.contact_channel_candidates (store_id, channel_type, value, source)
          SELECT stoc_store_id, 'inquiry_url', form_url, 'finder' FROM stoc_master.shops WHERE ${base} AND form_url IS NOT NULL AND form_url <> ''`, range);
-      const [b] = await pool.query(
+      const [b] = await write(pool,
         `INSERT IGNORE INTO stoc_sales.contact_channel_candidates (store_id, channel_type, value, source)
          SELECT stoc_store_id, 'email', email, 'finder' FROM stoc_master.shops WHERE ${base} AND email IS NOT NULL AND email <> ''`, range);
-      const [c] = await pool.query(
+      const [c] = await write(pool,
         `INSERT INTO stoc_sales.store_contact_channels
            (store_id, inquiry_status, inquiry_last_checked_at, email_status, email_last_checked_at, instagram_url, instagram_status)
          SELECT stoc_store_id, 'url_found', COALESCE(form_checked_at, NOW()),
@@ -451,7 +457,7 @@ async function main() {
   const heldAll = [];
   try {
     try { await pool.query('SELECT 1 FROM stoc_master.shops LIMIT 1'); } catch (e) {
-      throw new Error('倉庫のデータベースに接続できませんでした(WH_DB_* を確認してください): ' + e.message);
+      throw new Error('倉庫のデータベースに接続できませんでした(WH_DB_* を確認してください): ' + (e.message || e.code), { cause: e });
     }
     const hasSiteHost = o.dryRun ? false : await wh.columnExists(pool, 'shops', 'site_host');
     if (!o.dryRun && !hasSiteHost) console.error('警告: shops.site_host 列がないため、サイトのホスト名は記録しません(sql/warehouse_migrate_005.sql を適用すると記録されます)。');
@@ -465,9 +471,10 @@ async function main() {
     // 試し取り込みは書かないので、先に新規にした行をDBから引けない。照合の中で持ち続けて、本番と同じ件数にする
     const ctx = im.makeContext({ phoneEnabled, keepOverlay: o.dryRun });
     if (!o.dryRun) {
-      const [r] = await pool.query('INSERT INTO stoc_master.import_runs (started_at, root_path) VALUES (NOW(), ?)', [root.slice(0, 500)]);
+      const [r] = await write(pool, 'INSERT INTO stoc_master.import_runs (started_at, root_path) VALUES (NOW(), ?)', [root.slice(0, 500)]);
       runId = r.insertId;
     }
+    let failure = null;
     try {
       for (const file of files) {
         const rel = path.relative(root, file);
@@ -480,6 +487,7 @@ async function main() {
             im.addStats(st, s);
           }, st);
         } catch (e) {
+          if (isTransient(e)) throw e; // 接続の失敗はファイルの中身の誤りではないので、ここで止める(次の回にやり直す)
           errors.push(`${rel}: ${e.message}`);
           console.error(`  エラー ${rel}: ${e.message}`);
         }
@@ -493,37 +501,52 @@ async function main() {
         console.error(`複数一致で保留した行(先頭${heldAll.length}件。新しく追加せず、既存の店も更新していません。電話番号と屋号を見て手で判断してください):`);
         for (const h of heldAll) console.error(`  ${h.file} | ${h.prefecture} | ${h.name} | ${h.phone} | 候補${h.count}件`);
       }
-      // 画面(取り込みのジョブ画面)が読み取る1行
-      console.error('取り込み結果JSON: ' + JSON.stringify({
+      // 画面(取り込みのジョブ画面)が読み取る1行。結び付けの結果(注意)を載せるため、仕上げの後に出す
+      const report = (warning) => console.error('取り込み結果JSON: ' + JSON.stringify({
         dryRun: o.dryRun, phoneMatching: phoneEnabled, files: total.files, rows: total.rows, cid: total.cid, phone: total.phone,
         phoneUrlFilled: total.phoneUrlFilled, phoneUrlDiffered: total.phoneUrlDiffered, exact: total.exact, held: total.held,
-        inserted: total.inserted, skipped: total.skipped, errors: errors.length,
+        inserted: total.inserted, skipped: total.skipped, errors: errors.length, ...(warning ? { warning } : {}),
       }));
+      let warning = '';
       if (!o.dryRun) {
-        await linkStep(pool);
-        if (o.carryForms) await carryFormsStep(pool);
+        try {
+          await linkStep(pool);
+          if (o.carryForms) await carryFormsStep(pool);
+        } catch (e) {
+          if (!isLockError(e)) { report(''); throw e; }
+          // 店の行は入っている。結び付けは毎回すべての店が対象なので、次の取り込みで補われる
+          warning = LINK_WARNING;
+          console.error(`警告: ${LINK_WARNING}(${e.message})`);
+        }
       }
+      report(warning);
+    } catch (e) {
+      failure = e;
+      throw e;
     } finally {
-      if (runId !== null) {
+      if (runId !== null) try {
         const base = [total.files, total.rows, total.inserted, im.updatedOf(total), total.skipped, errors.length ? errors.join('\n').slice(0, 60000) : null];
         if (hasRunCols) {
-          await pool.query(
+          await write(pool,
             'UPDATE stoc_master.import_runs SET finished_at = NOW(), files = ?, rows_read = ?, inserted = ?, updated = ?, skipped = ?, errors = ?, cid_matched = ?, phone_matched = ?, phone_url_filled = ?, phone_url_differed = ?, held = ? WHERE id = ?',
             [...base, total.cid, total.phone, total.phoneUrlFilled, total.phoneUrlDiffered, total.held, runId]);
         } else {
-          await pool.query(
+          await write(pool,
             'UPDATE stoc_master.import_runs SET finished_at = NOW(), files = ?, rows_read = ?, inserted = ?, updated = ?, skipped = ?, errors = ? WHERE id = ?',
             [...base, runId]);
         }
+      } catch (e) {
+        if (!failure) throw e;
+        console.error('警告: 取り込みの記録(import_runs)を書けませんでした: ' + e.message); // 元のエラーを隠さない
       }
     }
   } finally {
-    await pool.end();
+    await pool.end().catch(() => {});
   }
 }
 
 if (require.main === module) {
-  main().catch((e) => { console.error('エラー: ' + e.message); process.exit(1); });
+  main().catch((e) => { console.error('エラー: ' + (e.message || e.code)); process.exit(isTransient(e) ? EXIT_TEMPFAIL : 1); });
 }
 
 module.exports = { upsertBatch, planHistory, parseArgs, walk, globToRegExp, processFile, upsertSql, websiteReplaceCond, pickWebsiteUrl, linkStep, carryFormsStep, makePool, makeReadOnlyPool, importBatch, applyFills, planPhoneHistory };

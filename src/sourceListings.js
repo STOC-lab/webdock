@@ -6,6 +6,7 @@
  *   ファイルは少しずつ読み(大きくてもメモリを食わない)、batch 行ずつまとめて upsert する。
  */
 
+const { isTransient } = require('./dbRetry');
 const fs = require('fs');
 const path = require('path');
 const wh = require('./warehouse');
@@ -316,6 +317,7 @@ async function importFile({ source, file, pool, dryRun = false, batch = 1000 }) 
     if (pending.length) await writeBatch(pool, source, pending, fileName, stats, { dryRun, seen });
     if (stats.skipped * 2 > stats.rows) throw new Error(`半分を超える行が読めませんでした(${stats.rows}行中${stats.skipped}行)。ファイルの形を確かめてください`);
   } catch (e) {
+    if (isTransient(e)) throw e; // 接続の失敗はファイルの誤りではない(自動取り込みが次の回にやり直す)
     stats.errors = 1;
     stats.message = e && e.code === 'ER_NO_SUCH_TABLE' ? '掲載の表がありません(sql/warehouse_migrate_016.sql を適用してください)' : String(e.message).slice(0, 200);
   }

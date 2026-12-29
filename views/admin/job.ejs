@@ -14,6 +14,7 @@
   <% } %></div>
   <% if (job.importSummary) { var im = job.importSummary; %>
   <h3>取り込みの結果(<%= im.rows %>行<%= im.dryRun ? '・試し取り込み' : '' %>)</h3>
+  <% if (im.warning) { %><div class="adm-warn"><%= im.warning %></div><% } %>
   <% if (im.dryRun) { %><div class="adm-warn">試し取り込みです。倉庫には何も書き込んでいません(営業管理とのひも付けもしていません)。本番の取り込みと同じ照合をした件数です。</div><% } %>
   <% if (!im.phoneMatching) { %><div class="adm-warn">電話番号の照合用の索引(sql/warehouse_migrate_011.sql)がないため、電話番号の照合は飛ばしました。CIDがない行は「電話+屋号が同じ」のときだけ既存の店と一致します。</div><% } %>
   <ul class="adm-list">

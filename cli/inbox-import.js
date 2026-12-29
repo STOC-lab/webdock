@@ -8,10 +8,11 @@
  *   1ファイルずつ、古い順に cli/warehouse-import.js(営業管理とのひも付けも含む既存の取り込み)を子プロセスで実行する。
  *   ひも付けはファイルごとに行われる(既存CLIに「ひも付けだけ後回し」の指定はないため。既存の動作は変えない)。
  *   取り込めたら _done/<YYYYMMDD>/<PC名>__<名前>、失敗したら _error/<PC名>__<名前> へ移す(自動ではやり直さない。管理画面の「もう一度取り込む」で戻す)。
+ *   データベースに接続できない・切れたときだけは受け取りフォルダに残し、次の回にやり直す(同じファイルは3回まで。超えたら _error)。
  *   記録: data/inbox_import_log.jsonl(WAREHOUSE_INBOX_LOG で変更可)に1ファイル1行。
  *   やらないとき: MemAvailable が --min-free-mb 未満 / 管理画面の取り込みや別の warehouse-import が動いている / 前回の実行がまだ動いている。
  *   --dry-run: 何も動かさず、取り込む予定のファイルとメモリの状態だけ表示する。
- * 終了コード: 0(取り込めた・待ちなし・見送り)、1(取り込みに失敗したファイルがあった・設定の誤り)
+ * 終了コード: 0(取り込めた・待ちなし・見送り・次の回にやり直す)、1(取り込みに失敗したファイルがあった・設定の誤り)
  */
 
 const fs = require('fs');
@@ -47,18 +48,21 @@ function parseArgs(argv) {
 }
 
 /** /proc を見て、cli/warehouse-import.js か cli/source-import.js が動いているか(管理画面の取り込みも同じ子プロセスなのでここで分かる)。この実行の自分自身は数えない(自分の子は、1ファイル終わってから次を始める間は動いていない) */
-function importRunning(procDir = '/proc') {
+function importRunning(procDir = '/proc', rx = /(^|[\/\\])cli[\/\\](warehouse|source)-import\.js$/) {
   let ents;
   try { ents = fs.readdirSync(procDir); } catch { return false; }
   for (const e of ents) {
     if (!/^\d+$/.test(e) || Number(e) === process.pid) continue;
     try {
       const cmd = fs.readFileSync(path.join(procDir, e, 'cmdline'), 'utf8').split('\0');
-      if (cmd.some((x) => /(^|[\/\\])cli[\/\\](warehouse|source)-import\.js$/.test(x))) return true;
+      if (cmd.some((x) => rx.test(x))) return true;
     } catch { /* 終わったプロセス・読めないプロセスは無視 */ }
   }
   return false;
 }
+
+/** 管理画面から取り込みを始める前の確認用。自動取り込み(inbox-import。ファイルの合間も含む)も数える */
+const anyImportRunning = (procDir = '/proc') => importRunning(procDir, /(^|[\/\\])cli[\/\\](inbox|warehouse|source)-import\.js$/);
 
 function memAvailableMb() {
   try { return IM.parseMemAvailableMb(fs.readFileSync('/proc/meminfo', 'utf8')); } catch { return null; }
@@ -115,5 +119,5 @@ async function main() {
   return r.failed ? 1 : 0;
 }
 
-module.exports = { parseArgs, importRunning, memAvailableMb, importArgs, runImport, LOCK_PATH };
+module.exports = { parseArgs, anyImportRunning, importRunning, memAvailableMb, importArgs, runImport, LOCK_PATH };
 if (require.main === module) main().then((c) => process.exit(c)).catch((e) => { console.error('エラー: ' + e.message); process.exit(1); });

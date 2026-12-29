@@ -216,7 +216,7 @@ const ent = (pc, name, ageMin, size = 100) => ({ pc, name, size, mtimeMs: NOW.ge
     ok(fs.existsSync(path.join(env.inbox, '_error', 'note__gmp_bad.csv')), '失敗: _error/<PC名>__<名前> へ移動');
     ok(!fs.existsSync(path.join(env.inbox, 'note', 'gmp_bad.csv')), '失敗: 受け取りフォルダには残さない(自動ではやり直さない)');
     const lg = readLog(env);
-    eq([lg[0].ok, lg[0].exitCode, lg[0].reason], [false, 1, '終了コード 1'], '失敗: 記録に終了コードと理由');
+    eq([lg[0].ok, lg[0].exitCode, lg[0].reason], [false, 1, '終了コード 1(エラー: 倉庫のデータベースに接続できませんでした)'], '失敗: 記録に終了コードと理由');
     eq(lg[0].errorTail.length, 8, '失敗: エラーの末尾8行');
     eq(lg[0].errorTail[7], 'i', '失敗: 末尾が最後の行');
     eq(readLog(env)[1].ok, true, '失敗: 次のファイルは続けて取り込む');

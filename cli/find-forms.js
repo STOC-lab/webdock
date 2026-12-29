@@ -34,6 +34,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { withRetry } = require('../src/dbRetry');
 const { findContact, hostOf, detectNoSales, NOTE_NO_SALES, parseRobots, isDisallowed } = require('../src/formFinder');
 const { findCompanySize } = require('../src/companyProfile');
 const { fetchHomepage, fetchHead } = require('../src/safeFetch');
@@ -405,6 +406,7 @@ function resultToShopUpdate(r) {
   };
 }
 
+// shops への書き込みは自動コミットの1文なので、倉庫の取り込みなどとのロックの競合(1213/1205)はそのままやり直せる
 function makeWarehouseWriter(pool) {
   // form_no_sales 列(migrate_004)があれば「営業お断り」の印も書く。なければ警告を1回出して従来どおり
   let hasNoSales = null;
@@ -429,12 +431,12 @@ WHERE id = ?`;
     if (hasNoSales) {
       // フォームが見つかった店だけ 0/1。見つからなかった店は NULL
       const ns = u.form_status === 'url_found' ? (r.noSales ? 1 : 0) : null;
-      await pool.execute(SQL_NS, [u.form_status, u.form_url, u.form_kind, u.form_captcha, ns, u.form_note,
-        u.email, u.email, u.instagram_url, u.instagram_url, shop.id]);
+      await withRetry(() => pool.execute(SQL_NS, [u.form_status, u.form_url, u.form_kind, u.form_captcha, ns, u.form_note,
+        u.email, u.email, u.instagram_url, u.instagram_url, shop.id]));
       return;
     }
-    await pool.execute(SQL, [u.form_status, u.form_url, u.form_kind, u.form_captcha, u.form_note,
-      u.email, u.email, u.instagram_url, u.instagram_url, shop.id]);
+    await withRetry(() => pool.execute(SQL, [u.form_status, u.form_url, u.form_kind, u.form_captcha, u.form_note,
+      u.email, u.email, u.instagram_url, u.instagram_url, shop.id]));
   };
 }
 
@@ -459,7 +461,7 @@ UPDATE stoc_master.shops SET
 WHERE id = ?`;
   return async function writeSize(shop, z) {
     const u = sizeToShopUpdate(z);
-    await pool.execute(SQL, [u.employees, u.capital_yen, u.listed, u.size_class, u.size_note, u.profile_url, shop.id]);
+    await withRetry(() => pool.execute(SQL, [u.employees, u.capital_yen, u.listed, u.size_class, u.size_note, u.profile_url, shop.id]));
   };
 }
 
@@ -533,8 +535,8 @@ function makeNoSalesWriter(pool) {
   const SQL = 'UPDATE stoc_master.shops SET form_no_sales = ?, form_note = ? WHERE id = ? AND form_no_sales IS NULL';
   const SQL_PLAIN = 'UPDATE stoc_master.shops SET form_no_sales = ? WHERE id = ? AND form_no_sales IS NULL';
   return async function writeNoSales(shop, noSales) {
-    if (noSales) await pool.execute(SQL, [1, appendNoSalesNote(shop.form_note), shop.id]);
-    else await pool.execute(SQL_PLAIN, [0, shop.id]);
+    if (noSales) await withRetry(() => pool.execute(SQL, [1, appendNoSalesNote(shop.form_note), shop.id]));
+    else await withRetry(() => pool.execute(SQL_PLAIN, [0, shop.id]));
   };
 }
 

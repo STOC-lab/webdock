@@ -26,6 +26,8 @@ const WS = require('./warehouseSends');
 const { createJobRunner } = require('./adminJobs');
 const replaceCand = require('./replaceCandidates');
 const inboxImport = require('./inboxImport');
+const { anyImportRunning, LOCK_PATH: AUTO_LOCK_PATH } = require('../cli/inbox-import');
+const { acquireLock, releaseLock } = require('../cli/import-send-results');
 const sourceListings = require('./sourceListings');
 const { createStatsRefresher, makeSnapshotStore, validators: statsValidators } = require('./adminStats');
 
@@ -536,7 +538,7 @@ function parseImportSummary(log) {
       return {
         dryRun: !!o.dryRun, phoneMatching: o.phoneMatching !== false, files: n('files'), rows: n('rows'), cid: n('cid'), phone: n('phone'),
         phoneUrlFilled: n('phoneUrlFilled'), phoneUrlDiffered: n('phoneUrlDiffered'), exact: n('exact'), held: n('held'),
-        inserted: n('inserted'), skipped: n('skipped'), errors: n('errors'),
+        inserted: n('inserted'), skipped: n('skipped'), errors: n('errors'), warning: String(o.warning || '').slice(0, 200),
       };
     } catch { return null; }
   }
@@ -766,6 +768,20 @@ function registerAdminWarehouse(app, deps = {}) {
     };
   }
 
+  // 取り込みの作業は、自動取り込みと重ならないときだけ始める。自動取り込みと同じロックを持ったまま確認と開始をするので、
+  // その間に自動取り込みが始まることはない(始まった子プロセスは、次の自動取り込みが /proc で見つけて見送る)
+  const autoImport = {
+    lock: () => acquireLock(AUTO_LOCK_PATH), unlock: () => releaseLock(AUTO_LOCK_PATH), running: () => anyImportRunning(), ...deps.autoImport,
+  };
+  const AUTO_BUSY = '自動取り込みが動いています。数分後にもう一度押してください。';
+  function startImportJob(spec) {
+    if (jobs.running()) return jobs.start(spec); // 画面の作業が実行中なら、いつもの「別の作業が実行中」で断られる
+    if (!autoImport.lock()) return { ok: false, message: AUTO_BUSY };
+    try {
+      return autoImport.running() ? { ok: false, message: AUTO_BUSY } : jobs.start(spec);
+    } finally { autoImport.unlock(); }
+  }
+
   function startJob(req, res, spec, backTo, backView) {
     const r = jobs.start(spec);
     if (!r.ok) return page(req, res, backView, { nav: backTo, error: r.message, runningId: r.runningId, ...(spec.formData || {}) }, 409);
@@ -928,7 +944,7 @@ function registerAdminWarehouse(app, deps = {}) {
       const dry = !!req.body.dry_run;
       const args = ['cli/warehouse-import.js', '--root', dir, '--pattern', IMPORT_PATTERN];
       if (dry) args.push('--dry-run');
-      const r = jobs.start({ title: `取り込み${dry ? '(試し取り込み・倉庫には書き込まない)' : ''}: ${path.basename(dir)}(${csvCount}ファイル)`, args, meta: { uploadDir: dir } });
+      const r = startImportJob({ title: `取り込み${dry ? '(試し取り込み・倉庫には書き込まない)' : ''}: ${path.basename(dir)}(${csvCount}ファイル)`, args, meta: { uploadDir: dir } });
       if (!r.ok) {
         rmDir(dir);
         return page(req, res, 'import', { nav: 'import', error: r.message, runningId: r.runningId, maxFiles: MAX_UPLOAD_FILES, maxMb: MAX_UPLOAD_BYTES / 1024 / 1024, ...(await inboxData()) }, 409);
@@ -1146,7 +1162,7 @@ function registerAdminWarehouse(app, deps = {}) {
   // ===== 営業管理とつなぐ =====
   router.get('/link', wrap((req, res) => page(req, res, 'link', { nav: 'link' })));
   router.post('/link', wrap(async (req, res) => {
-    const r = jobs.start({ title: '営業管理とつなぐ', args: ['cli/warehouse-import.js', '--link-only', '--carry-forms'] });
+    const r = startImportJob({ title: '営業管理とつなぐ', args: ['cli/warehouse-import.js', '--link-only', '--carry-forms'] });
     if (!r.ok) return page(req, res, 'link', { nav: 'link', error: r.message, runningId: r.runningId }, 409);
     res.redirect(303, `${BASE}/jobs/${r.id}`);
   }));

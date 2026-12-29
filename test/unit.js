@@ -257,6 +257,11 @@ allowed.forEach(ip => ok(isBlockedIp(ip)===false, 'should allow '+ip));
   process.stdout.write(dd.stdout || '');
   ok(dd.status === 0, 'dedupe.test.js が通る');
 
+  // ---- DBの一時的な失敗のやり直し・手動と自動の取り込みの重なり。別ファイルのテストを子プロセスで走らせる ----
+  const rt = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'retry.test.js')], { encoding: 'utf8' });
+  process.stdout.write(rt.stdout || '');
+  ok(rt.status === 0, 'retry.test.js が通る');
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })();
